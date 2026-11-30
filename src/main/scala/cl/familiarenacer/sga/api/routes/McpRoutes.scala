@@ -1,17 +1,21 @@
 package cl.familiarenacer.sga.api.routes
 
+import cl.familiarenacer.sga.api.ApiSupport
 import cl.familiarenacer.sga.auth.Autenticacion
-import cl.familiarenacer.sga.mcp.{AutorizacionMcp, ConfigMcp, HerramientasCampanas, ServidorMcp}
+import cl.familiarenacer.sga.mcp._
 import cl.familiarenacer.sga.repositorios.CampanaRepository
 import play.api.libs.json._
 
 /**
- * Servidor MCP de lectura y escritura sobre campañas (ver docs/mcp.md). /mcp exige sesión de operación
- * diaria como el resto del API; los metadatos OAuth del recurso (RFC 9728) son públicos.
+ * Servidor MCP del SGA (ver docs/mcp.md). /mcp exige sesión de operación diaria como el resto del API; las
+ * herramientas llaman a la propia API con el token del usuario, así que valen los mismos permisos.
+ * `rutas` son todas las rutas del API, de donde sale el catálogo de operaciones. Los metadatos OAuth son públicos.
  */
-class McpRoutes(repo: CampanaRepository, autorizacion: AutorizacionMcp = new AutorizacionMcp(Autenticacion.issuer, Autenticacion.clientId))
+class McpRoutes(repo: CampanaRepository, rutas: () => Seq[cask.Routes] = () => Nil, cliente: ClienteApi = new ClienteApiHttp(),
+                autorizacion: AutorizacionMcp = new AutorizacionMcp(Autenticacion.issuer, Autenticacion.clientId))
   (implicit cc: castor.Context, log: cask.Logger) extends cask.Routes {
-  private val servidor = new ServidorMcp(new HerramientasCampanas(repo))
+  lazy val operaciones: List[OperacionApi] = OperacionesApi.desde(rutas())
+  private val servidor = new ServidorMcp(new HerramientasApi(() => operaciones, cliente).herramientas ++ new HerramientasCampanas(repo).herramientas)
   private val publico = Seq("Access-Control-Allow-Origin" -> "*")
 
   private def json(data: JsValue, status: Int = 200, extra: Seq[(String, String)] = Nil): cask.Response[String] =
@@ -19,10 +23,12 @@ class McpRoutes(repo: CampanaRepository, autorizacion: AutorizacionMcp = new Aut
 
   @cask.post(ConfigMcp.ruta)
   def mcp(request: cask.Request) = {
-    val salida = servidor.procesar(request.text())
+    val contexto = ContextoMcp(Option(request.exchange.getRequestHeaders.getFirst("Authorization")), Autenticacion.actual)
+    val salida = servidor.procesar(request.text(), contexto)
+    // Con CORS de la web: el Dashboard AI usa este mismo servidor desde el navegador.
     salida.cuerpo match {
-      case Some(cuerpo) => json(cuerpo, salida.status)
-      case None => cask.Response("", statusCode = salida.status)
+      case Some(cuerpo) => json(cuerpo, salida.status, ApiSupportCors.headers)
+      case None => cask.Response("", statusCode = salida.status, headers = ApiSupportCors.headers)
     }
   }
 
@@ -68,4 +74,8 @@ class McpRoutes(repo: CampanaRepository, autorizacion: AutorizacionMcp = new Aut
   def registrarOptions() = cask.Response("", statusCode = 204)
 
   initialize()
+}
+
+private object ApiSupportCors extends ApiSupport {
+  val headers: Seq[(String, String)] = corsHeaders
 }

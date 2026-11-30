@@ -6,16 +6,10 @@ import cl.familiarenacer.sga.repositorios.CampanaRepository
 import play.api.libs.json._
 
 import java.text.Normalizer
-import scala.util.control.NonFatal
-
-/** Error de uso de una herramienta (argumento inválido, campaña inexistente…): vuelve al cliente como `isError`. */
-case class ErrorHerramienta(mensaje: String) extends RuntimeException(mensaje)
-
-case class Herramienta(nombre: String, titulo: String, descripcion: String, esquema: JsObject, ejecutar: JsObject => JsValue,
-                       soloLectura: Boolean = true, destructiva: Boolean = false)
 
 /**
- * Herramientas MCP de campañas; comparten el repositorio y las validaciones de la API.
+ * Atajos de lectura para campañas (resúmenes y búsquedas que con la API costarían muchas llamadas).
+ * Las escrituras van por modificar_api, con los permisos de la API.
  */
 class HerramientasCampanas(repo: CampanaRepository) {
   import HerramientasCampanas._
@@ -31,7 +25,7 @@ class HerramientasCampanas(repo: CampanaRepository) {
         "estado" -> Json.obj("type" -> "string", "enum" -> Json.arr("borrador", "activa", "cerrada"), "description" -> "Solo campañas en este estado."),
         "texto" -> Json.obj("type" -> "string", "description" -> "Texto a buscar en el nombre o la descripción (sin distinguir mayúsculas ni acentos).")
       ), "additionalProperties" -> false),
-      listarCampanas),
+      (a, _) => listarCampanas(a)),
     Herramienta("ver_campana", "Ver campaña",
       "Muestra una campaña: sus columnas (nombre, tipo y, si es de ficha, qué dato muestra) y sus participantes con beneficiario, " +
         "padrino, gestor del padrino y el valor de cada columna indexado por el NOMBRE de la columna. Devuelve una página " +
@@ -46,50 +40,22 @@ class HerramientasCampanas(repo: CampanaRepository) {
         "limite" -> Json.obj("type" -> "integer", "minimum" -> 1, "maximum" -> limiteMaximo, "description" -> s"Máximo de participantes a devolver (por defecto $limitePorDefecto)."),
         "offset" -> Json.obj("type" -> "integer", "minimum" -> 0, "description" -> "Participantes a saltar, para paginar.")
       ), "required" -> Json.arr("id"), "additionalProperties" -> false),
-      verCampana),
+      (a, _) => verCampana(a)),
     Herramienta("resumen_campana", "Resumen de campaña",
       "Resume el avance de una campaña: total de participantes, con y sin padrino, padrinos con más ahijados, ahijados por gestor " +
         "y, por cada columna, cuántas celdas están llenas, marcadas o vacías (en columnas de mensaje: enviados y pendientes).",
       Json.obj("type" -> "object", "properties" -> Json.obj(
         "id" -> Json.obj("type" -> "integer", "description" -> "Id de la campaña (ver listar_campanas).")
       ), "required" -> Json.arr("id"), "additionalProperties" -> false),
-      resumenCampana),
+      (a, _) => resumenCampana(a)),
     Herramienta("buscar_en_campanas", "Buscar persona en campañas",
       "Busca a una persona por nombre en todas las campañas y dice en cuáles aparece y con qué rol (beneficiario o padrino), " +
         "junto con su contraparte (el padrino que tiene o los ahijados que apadrina).",
       Json.obj("type" -> "object", "properties" -> Json.obj(
         "texto" -> Json.obj("type" -> "string", "minLength" -> 2, "description" -> "Nombre o parte del nombre (sin distinguir mayúsculas ni acentos).")
       ), "required" -> Json.arr("texto"), "additionalProperties" -> false),
-      buscarEnCampanas),
-    Herramienta("detalle_campana_api", "Detalle de campaña con versiones",
-      "Devuelve el mismo detalle que la API, incluidos IDs, versiones, opciones y valores guardados. Consulta antes de editar.",
-      Json.obj("type" -> "object", "properties" -> Json.obj("id" -> Json.obj("type" -> "integer")), "required" -> Json.arr("id"), "additionalProperties" -> false),
-      a => Json.toJson(repo.detalle((a \ "id").as[Int])))
-  ) ++ EscrituraCampanas.herramientas(repo)
-
-  def definiciones: JsArray = JsArray(herramientas.map { h =>
-    Json.obj("name" -> h.nombre, "title" -> h.titulo, "description" -> h.descripcion, "inputSchema" -> h.esquema,
-      "annotations" -> Json.obj("title" -> h.titulo, "readOnlyHint" -> h.soloLectura, "destructiveHint" -> h.destructiva,
-        "idempotentHint" -> h.soloLectura, "openWorldHint" -> false))
-  })
-
-  /** None si la herramienta no existe; si no, el resultado de tools/call. */
-  def llamar(nombre: String, argumentos: JsObject): Option[JsObject] = herramientas.find(_.nombre == nombre).map { h =>
-    try resultado(h.ejecutar(argumentos), error = false) catch {
-      case e: ErrorHerramienta => resultado(JsString(e.mensaje), error = true)
-      case e: CampanaError => resultado(JsString(e.mensaje), error = true)
-      case e: AsistenciaError => resultado(JsString(e.mensaje), error = true)
-      case _: JsResultException => resultado(JsString("Revisa los tipos y valores de los argumentos."), error = true)
-      case e: java.sql.SQLException if e.getSQLState == "23505" => resultado(JsString("El beneficiario o el nombre de columna ya está registrado."), error = true)
-      case e: java.sql.SQLException if e.getSQLState == "23503" => resultado(JsString("La campaña o la persona ya no existe."), error = true)
-      case NonFatal(e) => e.printStackTrace(); resultado(JsString("No se pudo consultar las campañas. Intenta nuevamente."), error = true)
-    }
-  }
-
-  private def resultado(valor: JsValue, error: Boolean): JsObject = {
-    val texto = valor match { case JsString(s) => s; case otro => Json.prettyPrint(otro) }
-    Json.obj("content" -> Json.arr(Json.obj("type" -> "text", "text" -> texto)), "isError" -> error)
-  }
+      (a, _) => buscarEnCampanas(a))
+  )
 
   // ===== listar_campanas =====
 

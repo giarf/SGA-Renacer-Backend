@@ -2,7 +2,7 @@ package cl.familiarenacer.sga
 
 import cl.familiarenacer.sga.api.routes.McpRoutes
 import cl.familiarenacer.sga.auth.{Autenticacion, FiltroAutenticacion, Requisito}
-import cl.familiarenacer.sga.mcp.{AutorizacionMcp, ConfigMcp, HerramientasCampanas, ServidorMcp}
+import cl.familiarenacer.sga.mcp._
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.repositorios.CampanaRepository
 import org.scalatest.BeforeAndAfterAll
@@ -34,28 +34,17 @@ class CampanaRepositoryFalso extends CampanaRepository(() => throw new IllegalSt
       ParticipanteCampana(102, contacto(5, "José Ramírez"), None, 1, Map.empty))),
     2 -> DetalleCampana(invierno, Nil, List(ParticipanteCampana(200, contacto(3, "Carolina Muñoz"), Some(contacto(1, "Ana Pérez")), 1, Map.empty))))
   override def listar(): List[Campana] = List(navidad, invierno)
-  override def guardarCelda(id: Int, participanteId: Int, columnaId: Int, body: GuardarCeldaCampana): ValorCampana = {
-    require((id, participanteId, columnaId, body.version, body.columnaVersion) == ((1, 100, 14, 0, Some(2))))
-    v(body.valor)
-  }
   override def detalle(id: Int): DetalleCampana = detalles.getOrElse(id, throw CampanaError(404, "La campaña ya no existe."))
 }
 
 class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
-  private val servidor = new ServidorMcp(new HerramientasCampanas(new CampanaRepositoryFalso))
+  private val servidor = new ServidorMcp(new HerramientasCampanas(new CampanaRepositoryFalso).herramientas)
   private def rpc(metodo: String, params: JsObject = Json.obj(), id: Int = 1): JsObject =
     servidor.procesar(Json.obj("jsonrpc" -> "2.0", "id" -> id, "method" -> metodo, "params" -> params).toString).cuerpo.get
   private def llamar(nombre: String, args: JsObject): (Boolean, JsValue) = {
     val r = (rpc("tools/call", Json.obj("name" -> nombre, "arguments" -> args)) \ "result").as[JsObject]
     val texto = (r \ "content" \ 0 \ "text").as[String]
     ((r \ "isError").as[Boolean], if ((r \ "isError").as[Boolean]) JsString(texto) else Json.parse(texto))
-  }
-
-  test("guardar_celda_campana conserva cero y pasa las versiones al repositorio") {
-    val args = Json.obj("id" -> 1, "participanteId" -> 100, "columnaId" -> 14, "version" -> 0, "columnaVersion" -> 2, "valor" -> 0)
-    val (error, valor) = llamar("guardar_celda_campana", args)
-    assert(!error && (valor \ "valor").as[Int] == 0)
-    assert(llamar("guardar_celda_campana", args - "version")._1)
   }
 
   test("initialize negocia la versión e incluye instrucciones; la notificación initialized responde 202") {
@@ -72,15 +61,12 @@ class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(servidor.procesar("{no json").status == 400)
   }
 
-  test("tools/list diferencia consultas y escrituras") {
+  test("tools/list de campañas: solo consultas") {
     val tools = (rpc("tools/list") \ "result" \ "tools").as[List[JsObject]]
-    assert(tools.size == 16)
-    tools.foreach { t =>
-      assert((t \ "inputSchema" \ "type").as[String] == "object")
-      val nombre = (t \ "name").as[String]
-      assert((t \ "annotations" \ "readOnlyHint").as[Boolean] == Set("listar_campanas", "ver_campana", "resumen_campana", "buscar_en_campanas", "detalle_campana_api")(nombre))
-    }
+    assert(tools.map(t => (t \ "name").as[String]).toSet == Set("listar_campanas", "ver_campana", "resumen_campana", "buscar_en_campanas"))
+    tools.foreach(t => assert((t \ "annotations" \ "readOnlyHint").as[Boolean]))
   }
+
 
   test("listar_campanas filtra por estado y por texto sin acentos") {
     val (_, todas) = llamar("listar_campanas", Json.obj())
@@ -215,7 +201,7 @@ class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
 
   private val app = new cask.Main {
     override def mainDecorators = Seq(new FiltroAutenticacion())
-    val allRoutes = Seq(new McpRoutes(new CampanaRepositoryFalso, autorizacion), new cl.familiarenacer.sga.api.routes.CampanasRoutes(new CampanaRepositoryFalso))
+    val allRoutes = Seq(new McpRoutes(new CampanaRepositoryFalso, autorizacion = autorizacion), new cl.familiarenacer.sga.api.routes.CampanasRoutes(new CampanaRepositoryFalso))
   }
   private val server = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
   private val client = HttpClient.newHttpClient()
