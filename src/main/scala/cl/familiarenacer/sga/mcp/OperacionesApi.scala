@@ -78,6 +78,7 @@ object OperacionesApi {
     "DELETE /api/personas/:id" -> d("Elimina una persona."),
     "GET /api/personas/:id/foto" -> d("Descarga la foto de la persona (imagen)."),
     "POST /api/personas/:id/foto" -> d("Sube o reemplaza la foto de una persona: archivo en el campo foto (JPG, PNG o WebP, máx. 5 MB)."),
+    "DELETE /api/personas/:id/foto" -> d("Quita la foto de una persona (la ficha queda sin foto). Pide confirmación antes."),
     "GET /api/instituciones" -> d("Lista las instituciones."),
     "GET /api/instituciones/:id" -> d("Ficha de una institución."),
     "POST /api/instituciones" -> d("Registra una institución. razonSocial es obligatoria.", institucion),

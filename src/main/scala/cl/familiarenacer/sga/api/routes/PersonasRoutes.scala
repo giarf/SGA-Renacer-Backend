@@ -303,6 +303,25 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
     }
   }
 
+  @cask.delete("/api/personas/:id/foto")
+  def borrarFotoPersona(id: Int): cask.Response[String] = {
+    try {
+      if (id <= 0) throw new IllegalArgumentException("id debe ser mayor a 0")
+      entidadRepo.obtenerPersonaCompleta(id).getOrElse(
+        throw new NoSuchElementException(s"No existe persona con ID $id")
+      )
+      eliminarFotoPersona(id)
+      entidadRepo.actualizarFotoPersona(id, None)
+      respond(Json.obj("mensaje" -> "Foto eliminada correctamente"))
+    } catch {
+      case e: NoSuchElementException => respond(Json.obj("error" -> e.getMessage), 404)
+      case e: IllegalArgumentException => respond(Json.obj("error" -> e.getMessage), 400)
+      case e: Exception =>
+        e.printStackTrace()
+        respond(Json.obj("error" -> e.getMessage), 500)
+    }
+  }
+
   @cask.put("/api/personas/:id")
   def editarPersona(id: Int, request: cask.Request) = {
     try {

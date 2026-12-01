@@ -115,10 +115,16 @@ object Autenticacion {
     Set("DELETE") -> "^/api/.*$".r
   )
 
+  // Excepciones al borrado solo de administración: quien puede subir una foto también puede quitarla.
+  private val borradoDeMiembros: Seq[scala.util.matching.Regex] = Seq(
+    "^/api/personas/\\d+/foto$".r
+  )
+
   def requisito(metodo: String, ruta: String): Requisito = {
     val m = metodo.toUpperCase
     if (m == "OPTIONS") Requisito.Publico
     else if (publicas.exists { case (pm, r) => pm == m && r.matches(ruta) }) Requisito.Publico
+    else if (m == "DELETE" && borradoDeMiembros.exists(_.matches(ruta))) Requisito.Operador
     else if (soloAdmin.exists { case (ms, r) => ms.contains(m) && r.matches(ruta) }) Requisito.Admin
     else Requisito.Operador
   }

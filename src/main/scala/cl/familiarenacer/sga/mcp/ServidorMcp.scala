@@ -149,6 +149,7 @@ object ServidorMcp {
       |3. modificar_api crea, edita o borra (POST, PUT, PATCH, DELETE). Usa IDs reales obtenidos con consultar_api; nunca los
       |   inventes. En PUT, fusionar (activo por defecto) parte del registro actual, así que basta enviar los campos que cambian.
       |   Para subir un archivo (foto de una persona, boleta de compra) usa archivo con el contenido en base64.
+      |   Para quitar la foto de una persona usa DELETE /api/personas/:id/foto.
       |4. Para campañas hay atajos: listar_campanas, ver_campana, resumen_campana y buscar_en_campanas.
       |
       |Reglas: no hagas cambios que el usuario no pidió. Antes de borrar, anular o hacer cambios masivos, muestra qué harás y

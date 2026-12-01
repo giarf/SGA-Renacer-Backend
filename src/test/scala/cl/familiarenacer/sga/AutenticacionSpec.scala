@@ -77,6 +77,7 @@ class AutenticacionSpec extends AnyFunSuite {
     assert(Autenticacion.requisito("PUT", "/api/egresos/3") == Admin)
     assert(Autenticacion.requisito("GET", "/api/usuarios") == Admin)
     assert(Autenticacion.requisito("DELETE", "/api/personas/3") == Admin)
+    assert(Autenticacion.requisito("DELETE", "/api/personas/3/foto") == Operador)
     assert(Autenticacion.requisito("GET", "/api/cuentas") == Operador)
     assert(Autenticacion.requisito("POST", "/api/cuentas") == Admin)
     assert(Autenticacion.requisito("POST", "/api/personas") == Admin)
