@@ -49,6 +49,30 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
       "estadosDisponibles" -> EstadoTarea.siguientes(t.estado, gestiona, mia))
   }
 
+  @cask.options("/api/tareas")
+  def opcionesTareas() = corsOptions()
+
+  @cask.options("/api/tareas/tipos")
+  def opcionesTipos() = corsOptions()
+
+  @cask.options("/api/tareas/destinos")
+  def opcionesDestinos() = corsOptions()
+
+  @cask.options("/api/tareas/responsables")
+  def opcionesResponsables() = corsOptions()
+
+  @cask.options("/api/tareas/:id")
+  def opcionesDetalle(id: Int) = corsOptions()
+
+  @cask.options("/api/tareas/:id/destino")
+  def opcionesDestino(id: Int) = corsOptions()
+
+  @cask.options("/api/tareas/:id/responsable")
+  def opcionesAsignar(id: Int) = corsOptions()
+
+  @cask.options("/api/tareas/:id/estado")
+  def opcionesEstado(id: Int) = corsOptions()
+
   @cask.get("/api/tareas/tipos")
   def tipos() = operar(actor => respond(Json.toJson(DestinosTarea.visibles(actor).map(t =>
     Json.obj("tipo" -> t.clave, "etiqueta" -> t.etiqueta, "requiereAdmin" -> t.requiereAdmin)))))

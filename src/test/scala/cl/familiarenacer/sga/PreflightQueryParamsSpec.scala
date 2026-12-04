@@ -17,7 +17,8 @@ class PreflightQueryParamsSpec extends AnyFunSuite with BeforeAndAfterAll {
   private val origin = "https://sga.familiarenacer.cl"
   private val app = new cask.Main {
     override def mainDecorators = Seq(new FiltroAutenticacion())
-    val allRoutes = Seq(new EntidadesRoutes(null), new CatalogoRoutes(null), new PersonasRoutes(null, null))
+    val allRoutes = Seq(new EntidadesRoutes(null), new CatalogoRoutes(null), new PersonasRoutes(null, null),
+      new TareasRoutes(null, () => Nil, _ => None))
   }
   private val server = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
   private val client = HttpClient.newHttpClient()
@@ -40,7 +41,9 @@ class PreflightQueryParamsSpec extends AnyFunSuite with BeforeAndAfterAll {
   test("preflight con query string responde 204 con CORS (antes 400 Unknown argument)") {
     for (path <- Seq(
       "/api/entidades", "/api/entidades?q=juan", "/api/entidades?q=juan%20l%C3%B3pez&tipo=PersonaNatural",
-      "/api/entidades?q=12.345.678-K", "/api/entidades/existe-rut?rut=1-9", "/api/catalogo/buscar?q=manta"
+      "/api/entidades?q=12.345.678-K", "/api/entidades/existe-rut?rut=1-9", "/api/catalogo/buscar?q=manta",
+      "/api/tareas?q=&responsable=&estado=pendiente%2Cen_curso&mias=true&limite=21&offset=0",
+      "/api/tareas/destinos?tipo=campana&q=navidad"
     )) {
       val r = send("OPTIONS", path, "Origin" -> origin, "Access-Control-Request-Method" -> "GET",
         "Access-Control-Request-Headers" -> "authorization")
