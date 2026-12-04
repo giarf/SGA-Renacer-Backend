@@ -38,6 +38,8 @@ object SgaApiApp extends cask.Main {
   campanaRepo.asegurarEsquema()
   val auditoriaRepo = new AuditoriaRepository(DB.ctx)
   auditoriaRepo.asegurarEsquema()
+  val tareaRepo = new TareaRepository()
+  tareaRepo.asegurarEsquema()
   val authentikAdmin = new cl.familiarenacer.sga.usuarios.AuthentikAdmin(
     new cl.familiarenacer.sga.usuarios.AuthentikHttpReal(
       sys.env.getOrElse("AUTHENTIK_URL", "https://auth.slaksis.com"),
@@ -72,6 +74,7 @@ object SgaApiApp extends cask.Main {
     new CuentasRoutes(cuentaRepo),
     new AsistenciaRoutes(asistenciaRepo),
     new CampanasRoutes(campanaRepo),
+    new TareasRoutes(tareaRepo, () => authentikAdmin.responsablesTareas(), authentikAdmin.responsableTarea),
     new McpRoutes(campanaRepo, () => allRoutes),
     new ApoderadosRoutes(apoderadoRepo),
     new HuellasRoutes(huellaRepo, new cl.familiarenacer.sga.huellero.HuelleroHttp(), huellaMatcher, asistenciaRepo)

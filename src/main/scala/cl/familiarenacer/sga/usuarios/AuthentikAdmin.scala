@@ -1,5 +1,7 @@
 package cl.familiarenacer.sga.usuarios
 
+import cl.familiarenacer.sga.auth.Autenticacion
+import cl.familiarenacer.sga.modelos.ResponsableTarea
 import play.api.libs.json._
 
 import java.net.URI
@@ -140,11 +142,11 @@ class AuthentikAdmin(
 
   def obtener(id: Int): UsuarioRenacer = normalizar(usuarioRenacer(id), grupos())
 
-  def listar(): List[UsuarioRenacer] = {
+  private def listarMiembros[A](transformar: (JsObject, Grupos) => Option[A]): List[A] = {
     val g = grupos()
-    def pagina(n: Int, acc: List[UsuarioRenacer]): List[UsuarioRenacer] = {
+    def pagina(n: Int, acc: List[A]): List[A] = {
       val json = llamar("GET", s"/core/users/?groups_by_pk=${enc(g.miembros)}&ordering=username&page_size=100&page=$n")
-      val usuarios = resultados(json).filter(esDeRenacer).map(normalizar(_, g)).toList
+      val usuarios = resultados(json).filter(esDeRenacer).flatMap(transformar(_, g)).toList
       val siguiente = (json \ "pagination" \ "next").asOpt[Int].filter(_ > 0)
       siguiente match {
         case Some(p) if p != n => pagina(p, acc ++ usuarios)
@@ -153,6 +155,27 @@ class AuthentikAdmin(
     }
     pagina(1, Nil)
   }
+
+  def listar(): List[UsuarioRenacer] = listarMiembros((u, g) => Some(normalizar(u, g)))
+
+  private def responsable(u: JsObject, g: Grupos): Option[ResponsableTarea] = {
+    val normalizado = normalizar(u, g)
+    for {
+      uid <- (u \ "uid").asOpt[String].filter(_.nonEmpty)
+      if normalizado.isActive
+    } yield {
+      val gruposNombrados = (u \ "groups_obj").asOpt[Seq[JsObject]].getOrElse(Nil)
+        .flatMap(j => (j \ "name").asOpt[String])
+      val nombre = Option(normalizado.name).filter(_.nonEmpty).getOrElse(normalizado.username)
+      ResponsableTarea(normalizado.id, nombre, uid, normalizado.isAdmin || gruposNombrados.exists(Autenticacion.gruposAdmin.contains), normalizado.email)
+    }
+  }
+
+  // En Authentik el modo de sujeto hashed_user_id usa el uid estable (no el username ni el correo).
+  def responsablesTareas(): List[ResponsableTarea] = listarMiembros(responsable)
+
+  def responsableTarea(id: Int): Option[ResponsableTarea] =
+    responsable(usuarioRenacer(id), grupos())
 
   def usernameExiste(username: String): Boolean = {
     val limpio = username.trim.toLowerCase
