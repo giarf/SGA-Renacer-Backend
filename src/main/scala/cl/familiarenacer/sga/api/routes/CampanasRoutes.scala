@@ -54,6 +54,18 @@ class CampanasRoutes(repo: CampanaRepository)(implicit cc: castor.Context, log: 
   def asignar(id: Int, participanteId: Int, request: cask.Request) = safely {
     repo.asignarPadrino(id, participanteId, Json.parse(request.text()).as[AsignarPadrino]); respond(Json.obj("mensaje" -> "Padrino actualizado"))
   }
+  @cask.options("/api/campanas/:id/participantes/:participanteId/padrinos")
+  def padrinosOptions(id: Int, participanteId: Int) = corsOptions()
+  @cask.options("/api/campanas/:id/participantes/:participanteId/padrinos/:padrinoId")
+  def padrinoAdicionalOptions(id: Int, participanteId: Int, padrinoId: Int) = corsOptions()
+  @cask.post("/api/campanas/:id/participantes/:participanteId/padrinos")
+  def agregarPadrino(id: Int, participanteId: Int, request: cask.Request) = safely {
+    repo.agregarPadrino(id, participanteId, Json.parse(request.text()).as[AgregarPadrino]); respond(Json.obj("mensaje" -> "Padrino agregado"), 201)
+  }
+  @cask.delete("/api/campanas/:id/participantes/:participanteId/padrinos/:padrinoId")
+  def quitarPadrino(id: Int, participanteId: Int, padrinoId: Int, version: Int) = safely {
+    repo.quitarPadrino(id, participanteId, padrinoId, version); respond(Json.obj("mensaje" -> "Padrino quitado"))
+  }
   @cask.delete("/api/campanas/:id/participantes/:participanteId")
   def quitar(id: Int, participanteId: Int) = safely { repo.quitarParticipante(id, participanteId); respond(Json.obj("mensaje" -> "Participante retirado")) }
   @cask.post("/api/campanas/:id/columnas")

@@ -46,3 +46,13 @@ CREATE TABLE IF NOT EXISTS campana_valor (
 );
 ALTER TABLE campana_columna ADD COLUMN IF NOT EXISTS orden INTEGER;
 UPDATE campana_columna SET orden = id WHERE orden IS NULL;
+-- Padrinos adicionales de un participante (el principal sigue en campana_participante.padrino_id).
+CREATE TABLE IF NOT EXISTS campana_padrino_adicional (
+  campana_id INTEGER NOT NULL,
+  participante_id INTEGER NOT NULL,
+  padrino_id INTEGER NOT NULL REFERENCES persona_natural(entidad_id),
+  creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (campana_id, participante_id, padrino_id),
+  FOREIGN KEY (campana_id, participante_id) REFERENCES campana_participante(campana_id, id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS campana_padrino_adicional_padrino ON campana_padrino_adicional(padrino_id);

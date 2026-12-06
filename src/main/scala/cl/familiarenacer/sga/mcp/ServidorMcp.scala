@@ -158,6 +158,7 @@ object ServidorMcp {
       |Los datos son personales (RUT, teléfonos, edades de niños): úsalos solo para la gestión de la fundación.
       |
       |Campañas: una campaña (borrador, activa o cerrada) tiene beneficiarios (ahijados) y a cada uno se le puede asignar un
-      |padrino. Sus columnas son una planilla por participante: personalizadas (boolean, text, number, select, rating), de
+      |padrino principal y, si hace falta, otros padrinos o madrinas (POST .../participantes/:pid/padrinos); cada padrino recibe
+      |sus propios mensajes. Sus columnas son una planilla por participante: personalizadas (boolean, text, number, select, rating), de
       |ficha (solo lectura) y de mensaje (whatsapp). Las columnas select guardan el ID de la opción; rating, enteros de 0 a 5.""".stripMargin
 }

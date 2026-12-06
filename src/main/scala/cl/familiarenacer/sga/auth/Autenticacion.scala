@@ -116,8 +116,10 @@ object Autenticacion {
   )
 
   // Excepciones al borrado solo de administración: quien puede subir una foto también puede quitarla.
+  // Quitar un padrino equivale a PUT .../padrino con null, que los miembros ya pueden hacer.
   private val borradoDeMiembros: Seq[scala.util.matching.Regex] = Seq(
-    "^/api/personas/\\d+/foto$".r
+    "^/api/personas/\\d+/foto$".r,
+    "^/api/campanas/\\d+/participantes/\\d+/padrinos/\\d+$".r
   )
 
   def requisito(metodo: String, ruta: String): Requisito = {

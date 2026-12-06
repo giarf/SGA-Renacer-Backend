@@ -8,6 +8,8 @@ case class CrearCampana(nombre: String, fecha: LocalDate, descripcion: String = 
 case class CambiarEstadoCampana(estado: String, version: Int)
 case class RegistrarParticipante(beneficiarioId: Int)
 case class AsignarPadrino(padrinoId: Option[Int], version: Int)
+/** Agrega un padrino más a un participante: si aún no tiene, queda como principal (`padrino`); si ya tiene, como adicional. */
+case class AgregarPadrino(padrinoId: Int, version: Int)
 case class ContactoCampana(id: Int, nombreCompleto: String, telefono: Option[String], gestor: Option[String] = None, ficha: Option[JsObject] = None)
 case class OpcionCampana(id: String, nombre: String)
 case class ConfigurarOpcionesCampana(opciones: List[OpcionCampana], version: Int)
@@ -28,14 +30,20 @@ case class OrdenarColumnasCampana(columnas: List[Int])
 case class ConfigurarMensajeCampana(mensaje: String, destinatario: String, version: Int)
 case class GuardarCeldaCampana(valor: JsValue, version: Int, columnaVersion: Option[Int] = None)
 case class ValorCampana(valor: JsValue, version: Int, actualizadoEn: String)
-case class ParticipanteCampana(id: Int, beneficiario: ContactoCampana, padrino: Option[ContactoCampana], version: Int, valores: Map[String, ValorCampana])
+case class ParticipanteCampana(id: Int, beneficiario: ContactoCampana, padrino: Option[ContactoCampana], version: Int, valores: Map[String, ValorCampana],
+  padrinosAdicionales: List[ContactoCampana] = Nil) {
+  /** Padrino principal seguido de los adicionales, en el orden en que se agregaron. */
+  def padrinos: List[ContactoCampana] = padrino.toList ++ padrinosAdicionales
+}
 case class DetalleCampana(campana: Campana, columnas: List[ColumnaCampana], participantes: List[ParticipanteCampana])
 case class CampanaError(status: Int, mensaje: String) extends RuntimeException(mensaje)
 
 object CampanaMensaje {
   def validar(valor: JsValue): Unit = {
     val valido = valor.asOpt[JsObject].exists { obj =>
-      obj.keys == Set("texto", "enviado") &&
+      (obj.keys == Set("texto", "enviado") || obj.keys == Set("texto", "enviado", "enviadoA")) &&
+        // enviadoA: IDs de los padrinos a quienes ya se les envió, cuando el ahijado tiene más de uno.
+        (obj \ "enviadoA").toOption.forall(_.asOpt[List[Int]].exists(_.size <= 20)) &&
         (obj \ "texto").asOpt[String].exists(_.length <= 2000) &&
         (obj \ "enviado").asOpt[Boolean].exists(enviado => !enviado || (obj \ "texto").as[String].trim.nonEmpty)
     }
@@ -55,9 +63,10 @@ object CampanasJson {
   implicit val estadoFormat: OFormat[CambiarEstadoCampana] = Json.format[CambiarEstadoCampana]
   implicit val registrarFormat: OFormat[RegistrarParticipante] = Json.format[RegistrarParticipante]
   implicit val asignarFormat: OFormat[AsignarPadrino] = Json.format[AsignarPadrino]
+  implicit val agregarPadrinoFormat: OFormat[AgregarPadrino] = Json.format[AgregarPadrino]
   implicit val contactoFormat: OFormat[ContactoCampana] = Json.format[ContactoCampana]
   implicit val columnaFormat: OFormat[ColumnaCampana] = Json.format[ColumnaCampana]
   implicit val valorFormat: OFormat[ValorCampana] = Json.format[ValorCampana]
-  implicit val participanteFormat: OFormat[ParticipanteCampana] = Json.format[ParticipanteCampana]
+  implicit val participanteFormat: OFormat[ParticipanteCampana] = Json.using[Json.WithDefaultValues].format[ParticipanteCampana]
   implicit val detalleFormat: OFormat[DetalleCampana] = Json.format[DetalleCampana]
 }

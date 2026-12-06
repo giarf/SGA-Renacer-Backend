@@ -99,11 +99,22 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
       val padrino = Option(rs.getObject("padrino_id")).map(_ => contacto("a", rs.getInt("padrino_id")).copy(gestor = Option(rs.getString("a_gestor")).filter(_.nonEmpty)))
       ParticipanteCampana(rowId, contacto("b", rs.getInt("beneficiario_id")), padrino, rs.getInt("version"), valores.getOrElse(rowId, Map.empty))
     }
+    val adicionales = query(c, """SELECT x.participante_id, x.padrino_id, a.nombres, a.apellidos, ea.telefono,
+      trim(g.nombres || ' ' || coalesce(g.apellidos, '')) AS gestor
+      FROM campana_padrino_adicional x JOIN persona_natural a ON a.entidad_id = x.padrino_id JOIN entidad ea ON ea.id = a.entidad_id
+      LEFT JOIN persona_natural g ON g.entidad_id = ea.gestor_id
+      WHERE x.campana_id = ? ORDER BY x.creado_en, x.padrino_id""", id) { rs =>
+      rs.getInt("participante_id") -> ContactoCampana(rs.getInt("padrino_id"),
+        (rs.getString("nombres") + " " + Option(rs.getString("apellidos")).getOrElse("")).trim, Option(rs.getString("telefono")),
+        Option(rs.getString("gestor")).filter(_.nonEmpty))
+    }.groupBy(_._1).view.mapValues(_.map(_._2)).toMap
+    val conAdicionales = participantes.map(p => p.copy(padrinosAdicionales = adicionales.getOrElse(p.id, Nil)))
     val usaFicha = columnas.exists(_.tipo == "ficha")
-    val fichas = if (usaFicha) cargarFichas(c, participantes.flatMap(p => p.beneficiario.id :: p.padrino.map(_.id).toList).distinct) else Map.empty[Int, JsObject]
-    val conFicha = if (!usaFicha) participantes else participantes.map(p => p.copy(
+    val fichas = if (usaFicha) cargarFichas(c, conAdicionales.flatMap(p => p.beneficiario.id :: p.padrinos.map(_.id)).distinct) else Map.empty[Int, JsObject]
+    val conFicha = if (!usaFicha) conAdicionales else conAdicionales.map(p => p.copy(
       beneficiario = p.beneficiario.copy(ficha = fichas.get(p.beneficiario.id)),
-      padrino = p.padrino.map(a => a.copy(ficha = fichas.get(a.id)))))
+      padrino = p.padrino.map(a => a.copy(ficha = fichas.get(a.id))),
+      padrinosAdicionales = p.padrinosAdicionales.map(a => a.copy(ficha = fichas.get(a.id)))))
     DetalleCampana(campana, columnas, conFicha)
   }
 
@@ -143,23 +154,88 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     editable(c, id)
     query(c, "INSERT INTO campana_participante(campana_id, beneficiario_id) VALUES (?, ?) RETURNING id", id, body.beneficiarioId)(_.getInt(1)).head
   }
-  def asignarPadrino(id: Int, participanteId: Int, body: AsignarPadrino): Unit = transaction { c =>
-    version(body.version); editable(c, id)
-    val actual = query(c, "SELECT beneficiario_id, padrino_id, version FROM campana_participante WHERE campana_id = ? AND id = ? FOR UPDATE", id, participanteId) { rs =>
+  private def participanteBloqueado(c: Connection, id: Int, participanteId: Int): (Int, Option[Int], Int) =
+    query(c, "SELECT beneficiario_id, padrino_id, version FROM campana_participante WHERE campana_id = ? AND id = ? FOR UPDATE", id, participanteId) { rs =>
       (rs.getInt(1), Option(rs.getObject(2)).map(_ => rs.getInt(2)), rs.getInt(3))
     }.headOption.getOrElse(throw CampanaError(404, "El participante ya no existe."))
+  private def adicionales(c: Connection, id: Int, participanteId: Int): List[Int] =
+    query(c, "SELECT padrino_id FROM campana_padrino_adicional WHERE campana_id = ? AND participante_id = ? ORDER BY creado_en, padrino_id", id, participanteId)(_.getInt(1))
+
+  def asignarPadrino(id: Int, participanteId: Int, body: AsignarPadrino): Unit = transaction { c =>
+    version(body.version); editable(c, id)
+    val actual = participanteBloqueado(c, id, participanteId)
     if (actual._3 != body.version) conflict()
     if (body.padrinoId.contains(actual._1)) throw CampanaError(400, "El beneficiario y el padrino deben ser personas diferentes.")
-    if (actual._2 != body.padrinoId) {
-      execute(c, "UPDATE campana_participante SET padrino_id = ?, version = version + 1 WHERE campana_id = ? AND id = ?", body.padrinoId.map(Int.box).orNull, id, participanteId)
-      execute(c, """UPDATE campana_valor SET valor = jsonb_set(valor, '{enviado}', 'false'::jsonb), version = version + 1, actualizado_en = CURRENT_TIMESTAMP
-        WHERE campana_id = ? AND participante_id = ? AND columna_id IN
-        (SELECT id FROM campana_columna WHERE campana_id = ? AND tipo = 'whatsapp' AND destinatario = 'colaborador')""", id, participanteId, id)
-      // Communications belong to the assigned sponsor; reset them (without resetting versions) on reassignment.
-      execute(c, """UPDATE campana_valor SET valor = 'false'::jsonb, version = version + 1, actualizado_en = CURRENT_TIMESTAMP
-        WHERE campana_id = ? AND participante_id = ? AND columna_id IN
-        (SELECT id FROM campana_columna WHERE campana_id = ? AND clave IN ('ficha_enviada', 'agradecimiento'))""", id, participanteId, id)
+    if (actual._2 != body.padrinoId) cambiarPrincipal(c, id, participanteId, body.padrinoId)
+  }
+
+  /**
+   * Reemplaza al padrino principal. Si se quita y hay padrinos adicionales, el más antiguo pasa a ser el principal,
+   * para que nunca queden adicionales sin principal.
+   */
+  private def cambiarPrincipal(c: Connection, id: Int, participanteId: Int, padrinoId: Option[Int]): Unit = {
+    val nuevo = padrinoId.orElse(adicionales(c, id, participanteId).headOption)
+    nuevo.foreach(n => execute(c, "DELETE FROM campana_padrino_adicional WHERE campana_id = ? AND participante_id = ? AND padrino_id = ?", id, participanteId, n))
+    execute(c, "UPDATE campana_participante SET padrino_id = ?, version = version + 1 WHERE campana_id = ? AND id = ?", nuevo.map(Int.box).orNull, id, participanteId)
+    execute(c, """UPDATE campana_valor SET valor = jsonb_set(valor - 'enviadoA', '{enviado}', 'false'::jsonb), version = version + 1, actualizado_en = CURRENT_TIMESTAMP
+      WHERE campana_id = ? AND participante_id = ? AND columna_id IN
+      (SELECT id FROM campana_columna WHERE campana_id = ? AND tipo = 'whatsapp' AND destinatario = 'colaborador')""", id, participanteId, id)
+    // Communications belong to the assigned sponsor; reset them (without resetting versions) on reassignment.
+    execute(c, """UPDATE campana_valor SET valor = 'false'::jsonb, version = version + 1, actualizado_en = CURRENT_TIMESTAMP
+      WHERE campana_id = ? AND participante_id = ? AND columna_id IN
+      (SELECT id FROM campana_columna WHERE campana_id = ? AND clave IN ('ficha_enviada', 'agradecimiento'))""", id, participanteId, id)
+  }
+
+  /**
+   * Con varios padrinos, cada mensaje al colaborador guarda en `enviadoA` a quién ya se le envió, y queda `enviado`
+   * solo cuando les llegó a todos. Se recalcula al sumar o quitar un padrino adicional.
+   */
+  private def sincronizarEnvios(c: Connection, id: Int, participanteId: Int): Unit = {
+    val principal = query(c, "SELECT padrino_id FROM campana_participante WHERE campana_id = ? AND id = ?", id, participanteId)(rs => Option(rs.getObject(1)).map(_ => rs.getInt(1))).head
+    val padrinos = principal.toList ++ adicionales(c, id, participanteId)
+    val valores = query(c, """SELECT v.columna_id, v.valor FROM campana_valor v JOIN campana_columna k ON k.campana_id = v.campana_id AND k.id = v.columna_id
+      WHERE v.campana_id = ? AND v.participante_id = ? AND k.tipo = 'whatsapp' AND k.destinatario = 'colaborador' FOR UPDATE OF v""", id, participanteId) { rs =>
+      rs.getInt(1) -> Json.parse(rs.getString(2)).as[JsObject]
     }
+    valores.foreach { case (columnaId, valor) =>
+      val enviadoA = (valor \ "enviadoA").asOpt[List[Int]]
+        .getOrElse(if ((valor \ "enviado").asOpt[Boolean].contains(true)) principal.toList else Nil)
+        .filter(padrinos.contains).distinct
+      val enviado = padrinos.nonEmpty && padrinos.forall(enviadoA.contains)
+      val nuevo = if (padrinos.size > 1 || (valor \ "enviadoA").isDefined) valor ++ Json.obj("enviado" -> enviado, "enviadoA" -> enviadoA)
+        else valor ++ Json.obj("enviado" -> enviado)
+      if (nuevo != valor) execute(c, """UPDATE campana_valor SET valor = ?::jsonb, version = version + 1, actualizado_en = CURRENT_TIMESTAMP
+        WHERE campana_id = ? AND participante_id = ? AND columna_id = ?""", Json.stringify(nuevo), id, participanteId, columnaId)
+    }
+  }
+
+  /** Suma un padrino: si el participante no tiene, queda como principal; si ya tiene, como adicional. */
+  def agregarPadrino(id: Int, participanteId: Int, body: AgregarPadrino): Unit = transaction { c =>
+    version(body.version); editable(c, id)
+    val actual = participanteBloqueado(c, id, participanteId)
+    if (actual._3 != body.version) conflict()
+    if (body.padrinoId == actual._1) throw CampanaError(400, "El beneficiario y el padrino deben ser personas diferentes.")
+    if (actual._2.contains(body.padrinoId) || adicionales(c, id, participanteId).contains(body.padrinoId))
+      throw CampanaError(409, "Esa persona ya es padrino o madrina de este participante.")
+    if (actual._2.isEmpty) cambiarPrincipal(c, id, participanteId, Some(body.padrinoId))
+    else {
+      execute(c, "INSERT INTO campana_padrino_adicional(campana_id, participante_id, padrino_id) VALUES (?, ?, ?)", id, participanteId, body.padrinoId)
+      execute(c, "UPDATE campana_participante SET version = version + 1 WHERE campana_id = ? AND id = ?", id, participanteId)
+      sincronizarEnvios(c, id, participanteId)
+    }
+  }
+
+  /** Quita a un padrino (principal o adicional). Si era el principal, el adicional más antiguo pasa a principal. */
+  def quitarPadrino(id: Int, participanteId: Int, padrinoId: Int, participanteVersion: Int): Unit = transaction { c =>
+    version(participanteVersion); editable(c, id)
+    val actual = participanteBloqueado(c, id, participanteId)
+    if (actual._3 != participanteVersion) conflict()
+    if (actual._2.contains(padrinoId)) cambiarPrincipal(c, id, participanteId, None)
+    else if (execute(c, "DELETE FROM campana_padrino_adicional WHERE campana_id = ? AND participante_id = ? AND padrino_id = ?", id, participanteId, padrinoId) == 1) {
+      execute(c, "UPDATE campana_participante SET version = version + 1 WHERE campana_id = ? AND id = ?", id, participanteId)
+      sincronizarEnvios(c, id, participanteId)
+    }
+    else throw CampanaError(404, "Esa persona no es padrino ni madrina de este participante.")
   }
   def quitarParticipante(id: Int, participanteId: Int): Unit = transaction { c =>
     editable(c, id)

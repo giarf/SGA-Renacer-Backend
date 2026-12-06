@@ -63,6 +63,52 @@ class CampanasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(intercept[java.sql.SQLException](r.agregarParticipante(id, RegistrarParticipante(1))).getSQLState == "23505")
     assert(intercept[CampanaError](r.asignarPadrino(id, first, AsignarPadrino(Some(1), 2))).status == 400)
   }
+  test("un participante puede tener un segundo padrino con control de versión, sin perder al principal") {
+    val r = repo; val id = campaign(); val row = r.agregarParticipante(id, RegistrarParticipante(1))
+    r.asignarPadrino(id, row, AsignarPadrino(Some(3), 1))
+    val col = r.detalle(id).columnas.find(_.clave.contains("ficha_enviada")).get.id
+    val enviado = r.guardarValor(id, row, col, GuardarValorAsistencia(JsBoolean(true), 0))
+    val aviso = r.agregarColumna(id, CrearColumnaCampana("Aviso", "whatsapp"))
+    r.configurarMensaje(id, aviso, ConfigurarMensajeCampana("Hola {nombre}", "colaborador", 1))
+    r.guardarCelda(id, row, aviso, GuardarCeldaCampana(Json.obj("texto" -> "Hola {nombre}", "enviado" -> true), 0, Some(2)))
+    assert(intercept[CampanaError](r.agregarPadrino(id, row, AgregarPadrino(4, 1))).status == 409)
+    r.agregarPadrino(id, row, AgregarPadrino(4, 2))
+    val p = r.detalle(id).participantes.head
+    // El mensaje ya enviado al principal queda registrado a su nombre y pendiente para el nuevo padrino.
+    assert(p.valores(aviso.toString).valor == Json.obj("texto" -> "Hola {nombre}", "enviado" -> false, "enviadoA" -> Json.arr(3)))
+    assert(p.padrino.map(_.id).contains(3) && p.padrinosAdicionales.map(_.id) == List(4) && p.version == 3)
+    assert(p.padrinosAdicionales.head.telefono.contains("+56987654321"))
+    // Agregar un segundo padrino no reinicia lo ya enviado al principal.
+    assert(p.valores(col.toString).valor == JsBoolean(true) && p.valores(col.toString).version == enviado.version)
+    assert(r.detalle(id).campana.sinPadrino == 0)
+    assert(intercept[CampanaError](r.agregarPadrino(id, row, AgregarPadrino(4, 3))).status == 409)
+    assert(intercept[CampanaError](r.agregarPadrino(id, row, AgregarPadrino(3, 3))).status == 409)
+    assert(intercept[CampanaError](r.agregarPadrino(id, row, AgregarPadrino(1, 3))).status == 400)
+    r.agregarColumna(id, CrearColumnaCampana("Teléfono padrino", "ficha", Some("padrino.telefono")))
+    assert((r.detalle(id).participantes.head.padrinosAdicionales.head.ficha.get \ "telefono").as[String] == "+56987654321")
+    // Quitar al principal promueve al adicional.
+    assert(intercept[CampanaError](r.quitarPadrino(id, row, 3, 2)).status == 409)
+    r.quitarPadrino(id, row, 3, 3)
+    val promovido = r.detalle(id).participantes.head
+    assert(promovido.padrino.map(_.id).contains(4) && promovido.padrinosAdicionales.isEmpty && promovido.version == 4)
+    assert(intercept[CampanaError](r.quitarPadrino(id, row, 3, 4)).status == 404)
+    r.agregarPadrino(id, row, AgregarPadrino(3, 4))
+    val v = r.detalle(id).participantes.head.valores(aviso.toString)
+    r.guardarCelda(id, row, aviso, GuardarCeldaCampana(Json.obj("texto" -> "Hola {nombre}", "enviado" -> false, "enviadoA" -> Json.arr(4)), v.version, Some(2)))
+    r.quitarPadrino(id, row, 3, 5)
+    // Al quitar al padrino que faltaba, el mensaje queda enviado a todos.
+    assert((r.detalle(id).participantes.head.valores(aviso.toString).valor \ "enviado").as[Boolean])
+    assert(r.detalle(id).participantes.head.padrinos.map(_.id) == List(4))
+    r.quitarPadrino(id, row, 4, 6)
+    val sinPadrinos = r.detalle(id)
+    assert(sinPadrinos.participantes.head.padrinos.isEmpty && sinPadrinos.campana.sinPadrino == 1)
+    // Sin padrino, agregar uno lo deja como principal.
+    r.agregarPadrino(id, row, AgregarPadrino(3, 7))
+    assert(r.detalle(id).participantes.head.padrino.map(_.id).contains(3))
+    r.agregarPadrino(id, row, AgregarPadrino(4, 8))
+    r.quitarParticipante(id, row)
+    assert(r.detalle(id).participantes.isEmpty)
+  }
   test("cambiar padrino reinicia comunicaciones y rechaza ediciones desactualizadas") {
     val r = repo; val id = campaign(); val row = r.agregarParticipante(id, RegistrarParticipante(1))
     val col = r.detalle(id).columnas.find(_.clave.contains("ficha_enviada")).get.id

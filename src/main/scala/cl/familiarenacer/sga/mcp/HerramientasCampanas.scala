@@ -28,12 +28,12 @@ class HerramientasCampanas(repo: CampanaRepository) {
       (a, _) => listarCampanas(a)),
     Herramienta("ver_campana", "Ver campaña",
       "Muestra una campaña: sus columnas (nombre, tipo y, si es de ficha, qué dato muestra) y sus participantes con beneficiario, " +
-        "padrino, gestor del padrino y el valor de cada columna indexado por el NOMBRE de la columna. Devuelve una página " +
+        "padrino principal, todos sus padrinos (un ahijado puede tener dos o más), gestor del padrino y el valor de cada columna indexado por el NOMBRE de la columna. Devuelve una página " +
         s"(limite por defecto $limitePorDefecto, máximo $limiteMaximo) e indica el total que cumple los filtros. " +
         "Para contar o ver avance usa mejor resumen_campana.",
       Json.obj("type" -> "object", "properties" -> Json.obj(
         "id" -> Json.obj("type" -> "integer", "description" -> "Id de la campaña (ver listar_campanas)."),
-        "buscar" -> Json.obj("type" -> "string", "description" -> "Texto en el nombre del beneficiario o del padrino (sin distinguir mayúsculas ni acentos)."),
+        "buscar" -> Json.obj("type" -> "string", "description" -> "Texto en el nombre del beneficiario o de cualquiera de sus padrinos (sin distinguir mayúsculas ni acentos)."),
         "sin_padrino" -> Json.obj("type" -> "boolean", "description" -> "true: solo participantes sin padrino; false: solo con padrino."),
         "columnas" -> Json.obj("type" -> "array", "items" -> Json.obj("type" -> "string"),
           "description" -> "Nombres de columnas a incluir en los valores (por defecto todas)."),
@@ -89,7 +89,7 @@ class HerramientasCampanas(repo: CampanaRepository) {
     }
     val filtrados = d.participantes
       .filter(p => sinPadrino.forall(_ == p.padrino.isEmpty))
-      .filter(p => buscar.forall(b => normalizar(p.beneficiario.nombreCompleto).contains(b) || p.padrino.exists(a => normalizar(a.nombreCompleto).contains(b))))
+      .filter(p => buscar.forall(b => normalizar(p.beneficiario.nombreCompleto).contains(b) || p.padrinos.exists(a => normalizar(a.nombreCompleto).contains(b))))
     val pagina = filtrados.slice(offset, offset + limite)
     Json.obj(
       "campana" -> campanaJson(d.campana),
@@ -105,6 +105,7 @@ class HerramientasCampanas(repo: CampanaRepository) {
           "participanteId" -> p.id,
           "beneficiario" -> personaJson(p.beneficiario),
           "padrino" -> p.padrino.map(personaJson),
+          "padrinos" -> p.padrinos.map(a => personaJson(a) ++ Json.obj("gestor" -> a.gestor)),
           "gestorDelPadrino" -> p.padrino.flatMap(_.gestor),
           "valores" -> JsObject(columnas.map(c => c.nombre -> valorCelda(c, p)))
         )
@@ -118,15 +119,17 @@ class HerramientasCampanas(repo: CampanaRepository) {
     val d = repo.detalle(entero(args, "id").getOrElse(throw ErrorHerramienta("Indica el id de la campaña.")))
     val total = d.participantes.size
     val conPadrino = d.participantes.filter(_.padrino.nonEmpty)
-    val porPadrino = conPadrino.groupBy(_.padrino.get.id).values.toList
-      .map(ps => (ps.head.padrino.get, ps.size)).sortBy { case (a, n) => (-n, a.nombreCompleto) }
-    val porGestor = conPadrino.groupBy(_.padrino.get.gestor.getOrElse("Sin gestor")).toList
-      .map { case (g, ps) => Json.obj("gestor" -> g, "padrinos" -> ps.map(_.padrino.get.id).distinct.size, "ahijados" -> ps.size) }
+    // Cada padrino cuenta a sus ahijados, sea principal o adicional.
+    val vinculos = d.participantes.flatMap(p => p.padrinos.map(a => (a, p.id))).distinctBy { case (a, pid) => (a.id, pid) }
+    val porPadrino = vinculos.groupBy(_._1.id).values.toList
+      .map(vs => (vs.head._1, vs.size)).sortBy { case (a, n) => (-n, a.nombreCompleto) }
+    val porGestor = vinculos.groupBy(_._1.gestor.getOrElse("Sin gestor")).toList
+      .map { case (g, vs) => Json.obj("gestor" -> g, "padrinos" -> vs.map(_._1.id).distinct.size, "ahijados" -> vs.map(_._2).distinct.size) }
       .sortBy(j => (-(j \ "ahijados").as[Int], (j \ "gestor").as[String]))
     Json.obj(
       "campana" -> campanaJson(d.campana),
       "participantes" -> Json.obj("total" -> total, "conPadrino" -> conPadrino.size, "sinPadrino" -> (total - conPadrino.size),
-        "padrinosDistintos" -> porPadrino.size),
+        "padrinosDistintos" -> porPadrino.size, "conVariosPadrinos" -> d.participantes.count(_.padrinos.size > 1)),
       "padrinosConMasAhijados" -> porPadrino.take(10).map { case (a, n) => Json.obj("padrino" -> a.nombreCompleto, "padrinoId" -> a.id, "ahijados" -> n) },
       "porGestor" -> porGestor,
       "columnas" -> d.columnas.map(c => resumenColumna(c, d.participantes))
@@ -166,12 +169,15 @@ class HerramientasCampanas(repo: CampanaRepository) {
       val info = Json.obj("campanaId" -> c.id, "campana" -> c.nombre, "fecha" -> c.fecha.toString, "estado" -> c.estado)
       val comoBeneficiario = d.participantes.filter(p => normalizar(p.beneficiario.nombreCompleto).contains(filtro)).map { p =>
         Aparicion(p.beneficiario, info ++ Json.obj("rol" -> "beneficiario", "participanteId" -> p.id,
-          "padrino" -> p.padrino.map(_.nombreCompleto)))
+          "padrino" -> p.padrino.map(_.nombreCompleto), "padrinos" -> p.padrinos.map(_.nombreCompleto)))
       }
-      val comoPadrino = d.participantes.filter(_.padrino.exists(a => normalizar(a.nombreCompleto).contains(filtro)))
-        .groupBy(_.padrino.get.id).values.toList.map { ps =>
-          Aparicion(ps.head.padrino.get, info ++ Json.obj("rol" -> "padrino", "ahijados" -> ps.map(_.beneficiario.nombreCompleto),
-            "gestor" -> ps.head.padrino.get.gestor))
+      val comoPadrino = d.participantes.flatMap(p => p.padrinos.distinctBy(_.id).map(a => (a, p)))
+        .filter { case (a, _) => normalizar(a.nombreCompleto).contains(filtro) }
+        .groupBy(_._1.id).values.toList.map { vs =>
+          val padrino = vs.head._1
+          Aparicion(padrino, info ++ Json.obj("rol" -> "padrino", "ahijados" -> vs.map(_._2.beneficiario.nombreCompleto),
+            "gestor" -> padrino.gestor,
+            "copadrinos" -> vs.flatMap { case (_, p) => p.padrinos.filterNot(_.id == padrino.id).map(_.nombreCompleto) }.distinct))
         }
       comoBeneficiario ++ comoPadrino
     }

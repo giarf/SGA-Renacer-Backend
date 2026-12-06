@@ -30,7 +30,8 @@ class CampanaRepositoryFalso extends CampanaRepository(() => throw new IllegalSt
     1 -> DetalleCampana(navidad, columnas, List(
       ParticipanteCampana(100, contacto(1, "Ana Pérez", ficha = Some(Json.obj("edad" -> 7))), Some(carolina), 1,
         Map("10" -> v(JsBoolean(true)), "11" -> v(JsString("Legos")), "13" -> v(Json.obj("texto" -> "Hola", "enviado" -> true)))),
-      ParticipanteCampana(101, contacto(2, "Pedro Soto", ficha = Some(Json.obj("edad" -> 9))), Some(carolina), 1, Map("10" -> v(JsBoolean(false)))),
+      ParticipanteCampana(101, contacto(2, "Pedro Soto", ficha = Some(Json.obj("edad" -> 9))), Some(carolina), 1, Map("10" -> v(JsBoolean(false))),
+        List(contacto(6, "Marco Montecino", Some("Renit")))),
       ParticipanteCampana(102, contacto(5, "José Ramírez"), None, 1, Map.empty))),
     2 -> DetalleCampana(invierno, Nil, List(ParticipanteCampana(200, contacto(3, "Carolina Muñoz"), Some(contacto(1, "Ana Pérez")), 1, Map.empty))))
   override def listar(): List[Campana] = List(navidad, invierno)
@@ -100,7 +101,7 @@ class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
 
   test("resumen_campana cuenta padrinos, gestores y celdas por columna") {
     val r = llamar("resumen_campana", Json.obj("id" -> 1))._2
-    assert((r \ "participantes" \ "sinPadrino").as[Int] == 1 && (r \ "participantes" \ "padrinosDistintos").as[Int] == 1)
+    assert((r \ "participantes" \ "sinPadrino").as[Int] == 1 && (r \ "participantes" \ "padrinosDistintos").as[Int] == 2)
     assert((r \ "padrinosConMasAhijados" \ 0 \ "ahijados").as[Int] == 2)
     assert((r \ "porGestor" \ 0 \ "gestor").as[String] == "Gabriel Rojas")
     val cols = (r \ "columnas").as[List[JsObject]].map(c => (c \ "nombre").as[String] -> c).toMap
@@ -115,6 +116,20 @@ class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(apariciones.map(a => (a \ "campana").as[String] -> (a \ "rol").as[String]).toSet ==
       Set("Navidad 2026" -> "padrino", "Invierno" -> "beneficiario"))
     assert(llamar("buscar_en_campanas", Json.obj("texto" -> "a"))._1)
+  }
+
+  test("un ahijado con dos padrinos aparece con ambos en ver, resumen y búsqueda") {
+    val pedro = (llamar("ver_campana", Json.obj("id" -> 1, "buscar" -> "montecino"))._2 \ "participantes").as[List[JsObject]]
+    assert(pedro.size == 1 && (pedro.head \ "padrino" \ "nombre").as[String] == "Carolina Muñoz")
+    assert((pedro.head \ "padrinos").as[List[JsObject]].map(p => (p \ "nombre").as[String]) == List("Carolina Muñoz", "Marco Montecino"))
+    val r = llamar("resumen_campana", Json.obj("id" -> 1))._2
+    assert((r \ "participantes" \ "padrinosDistintos").as[Int] == 2 && (r \ "participantes" \ "conVariosPadrinos").as[Int] == 1)
+    assert((r \ "padrinosConMasAhijados").as[List[JsObject]].map(p => (p \ "padrino").as[String]) == List("Carolina Muñoz", "Marco Montecino"))
+    assert((r \ "porGestor").as[List[JsObject]].map(g => (g \ "gestor").as[String]).contains("Renit"))
+    val b = llamar("buscar_en_campanas", Json.obj("texto" -> "montecino"))._2
+    val ap = (b \ "personas" \ 0 \ "apariciones" \ 0).as[JsObject]
+    assert((ap \ "rol").as[String] == "padrino" && (ap \ "ahijados").as[List[String]] == List("Pedro Soto"))
+    assert((ap \ "copadrinos").as[List[String]] == List("Carolina Muñoz"))
   }
 
   test("tools/call con herramienta desconocida es error JSON-RPC") {
