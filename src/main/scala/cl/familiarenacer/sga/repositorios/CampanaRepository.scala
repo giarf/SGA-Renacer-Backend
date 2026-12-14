@@ -80,8 +80,13 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ)
     val campana = query(c, select + " WHERE c.id = ?", id)(readCampana).headOption.getOrElse(throw CampanaError(404, "La campaña ya no existe."))
     val columnas = query(c, "SELECT * FROM campana_columna WHERE campana_id = ? ORDER BY orden NULLS LAST, id", id) { rs =>
-      ColumnaCampana(rs.getInt("id"), rs.getString("nombre"), rs.getString("tipo"), Option(rs.getString("clave")), rs.getString("mensaje"), rs.getString("destinatario"), rs.getInt("version"), Json.parse(rs.getString("opciones")).as[List[OpcionCampana]])
+      ColumnaCampana(rs.getInt("id"), rs.getString("nombre"), rs.getString("tipo"), Option(rs.getString("clave")), rs.getString("mensaje"), rs.getString("destinatario"), rs.getInt("version"), Json.parse(rs.getString("opciones")).as[List[OpcionCampana]],
+        rs.getBoolean("por_padrino"))
     }
+    val valoresPadrinos = query(c, "SELECT * FROM campana_valor_padrino WHERE campana_id = ?", id) { rs =>
+      (rs.getInt("participante_id"), rs.getInt("padrino_id").toString, rs.getInt("columna_id").toString,
+        ValorCampana(Json.parse(rs.getString("valor")), rs.getInt("version"), rs.getTimestamp("actualizado_en").toInstant.toString))
+    }.groupBy(_._1).view.mapValues(_.groupBy(_._2).view.mapValues(_.map(v => v._3 -> v._4).toMap).toMap).toMap
     val valores = query(c, "SELECT * FROM campana_valor WHERE campana_id = ?", id) { rs =>
       (rs.getInt("participante_id"), rs.getInt("columna_id").toString,
         ValorCampana(Json.parse(rs.getString("valor")), rs.getInt("version"), rs.getTimestamp("actualizado_en").toInstant.toString))
@@ -108,7 +113,8 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
         (rs.getString("nombres") + " " + Option(rs.getString("apellidos")).getOrElse("")).trim, Option(rs.getString("telefono")),
         Option(rs.getString("gestor")).filter(_.nonEmpty))
     }.groupBy(_._1).view.mapValues(_.map(_._2)).toMap
-    val conAdicionales = participantes.map(p => p.copy(padrinosAdicionales = adicionales.getOrElse(p.id, Nil)))
+    val conAdicionales = participantes.map(p => p.copy(padrinosAdicionales = adicionales.getOrElse(p.id, Nil),
+      valoresPadrinos = valoresPadrinos.getOrElse(p.id, Map.empty)))
     val usaFicha = columnas.exists(_.tipo == "ficha")
     val fichas = if (usaFicha) cargarFichas(c, conAdicionales.flatMap(p => p.beneficiario.id :: p.padrinos.map(_.id)).distinct) else Map.empty[Int, JsObject]
     val conFicha = if (!usaFicha) conAdicionales else conAdicionales.map(p => p.copy(
@@ -174,7 +180,9 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
    * para que nunca queden adicionales sin principal.
    */
   private def cambiarPrincipal(c: Connection, id: Int, participanteId: Int, padrinoId: Option[Int]): Unit = {
-    val nuevo = padrinoId.orElse(adicionales(c, id, participanteId).headOption)
+    val extras = adicionales(c, id, participanteId)
+    val nuevo = padrinoId.orElse(extras.headOption)
+    valoresDelPrincipal(c, id, participanteId, nuevo.filter(extras.contains))
     nuevo.foreach(n => execute(c, "DELETE FROM campana_padrino_adicional WHERE campana_id = ? AND participante_id = ? AND padrino_id = ?", id, participanteId, n))
     execute(c, "UPDATE campana_participante SET padrino_id = ?, version = version + 1 WHERE campana_id = ? AND id = ?", nuevo.map(Int.box).orNull, id, participanteId)
     execute(c, """UPDATE campana_valor SET valor = jsonb_set(valor - 'enviadoA', '{enviado}', 'false'::jsonb), version = version + 1, actualizado_en = CURRENT_TIMESTAMP
@@ -184,6 +192,21 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     execute(c, """UPDATE campana_valor SET valor = 'false'::jsonb, version = version + 1, actualizado_en = CURRENT_TIMESTAMP
       WHERE campana_id = ? AND participante_id = ? AND columna_id IN
       (SELECT id FROM campana_columna WHERE campana_id = ? AND clave IN ('ficha_enviada', 'agradecimiento'))""", id, participanteId, id)
+  }
+
+  /**
+   * Los valores de columnas por padrino del principal eran del padrino anterior y se descartan; si el nuevo
+   * principal era adicional, sus propios valores pasan a ser los del principal.
+   */
+  private def valoresDelPrincipal(c: Connection, id: Int, participanteId: Int, promovido: Option[Int]): Unit = {
+    execute(c, """DELETE FROM campana_valor v USING campana_columna k
+      WHERE v.campana_id = ? AND v.participante_id = ? AND k.campana_id = v.campana_id AND k.id = v.columna_id AND k.por_padrino""", id, participanteId)
+    promovido.foreach { padrinoId =>
+      execute(c, """INSERT INTO campana_valor(campana_id, participante_id, columna_id, valor, version, actualizado_en)
+        SELECT x.campana_id, x.participante_id, x.columna_id, x.valor, x.version, x.actualizado_en FROM campana_valor_padrino x
+        JOIN campana_columna k ON k.campana_id = x.campana_id AND k.id = x.columna_id AND k.por_padrino
+        WHERE x.campana_id = ? AND x.participante_id = ? AND x.padrino_id = ?""", id, participanteId, padrinoId)
+    }
   }
 
   /**
@@ -247,10 +270,11 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     val opciones = if (tipo == "select") validarOpciones(body.opciones) else Nil
     // Las columnas de ficha guardan en `clave` qué dato muestran (p. ej. "beneficiario.edad"); la clave es única por campaña.
     val clave = if (tipo == "ficha") Some(CampanaFicha.validar(body.campo.getOrElse(""))) else None
+    val porPadrino = body.porPadrino && ColumnaCampana.tiposPorPadrino.contains(tipo)
     transaction { c =>
       editable(c, id)
-      try query(c, """INSERT INTO campana_columna(campana_id, nombre, tipo, clave, opciones, orden)
-        VALUES (?, ?, ?, ?, ?::jsonb, (SELECT COALESCE(MAX(orden), 0) + 1 FROM campana_columna WHERE campana_id = ?)) RETURNING id""", id, nombre, tipo, clave.orNull, Json.stringify(Json.toJson(opciones)), id)(_.getInt(1)).head
+      try query(c, """INSERT INTO campana_columna(campana_id, nombre, tipo, clave, opciones, por_padrino, orden)
+        VALUES (?, ?, ?, ?, ?::jsonb, ?, (SELECT COALESCE(MAX(orden), 0) + 1 FROM campana_columna WHERE campana_id = ?)) RETURNING id""", id, nombre, tipo, clave.orNull, Json.stringify(Json.toJson(opciones)), porPadrino, id)(_.getInt(1)).head
       catch { case e: java.sql.SQLException if e.getSQLState == "23505" && clave.nonEmpty =>
         throw CampanaError(409, "Ese dato de la ficha ya está como columna en esta campaña.") }
     }
@@ -273,6 +297,18 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     if (!usados.toSet.subsetOf(opciones.map(_.id).toSet))
       throw CampanaError(409, "No puedes quitar una opción en uso. Cambia primero las celdas que la tienen asignada.")
     execute(c, "UPDATE campana_columna SET opciones = ?::jsonb, version = version + 1 WHERE campana_id = ? AND id = ?", Json.stringify(Json.toJson(opciones)), id, columnaId)
+  }
+  /** Al desactivarla, cada participante conserva solo el valor del padrino principal. */
+  def configurarPorPadrino(id: Int, columnaId: Int, body: ConfigurarPorPadrinoCampana): Unit = transaction { c =>
+    version(body.version); editable(c, id)
+    val actual = query(c, "SELECT tipo, version, por_padrino FROM campana_columna WHERE campana_id = ? AND id = ? FOR UPDATE", id, columnaId)(rs => (rs.getString(1), rs.getInt(2), rs.getBoolean(3)))
+      .headOption.getOrElse(throw CampanaError(404, "La columna ya no existe."))
+    if (!ColumnaCampana.tiposPorPadrino.contains(actual._1)) throw CampanaError(400, "Esta columna no puede tener un valor por padrino.")
+    if (actual._2 != body.version) conflict()
+    if (actual._3 != body.porPadrino) {
+      execute(c, "UPDATE campana_columna SET por_padrino = ?, version = version + 1 WHERE campana_id = ? AND id = ?", body.porPadrino, id, columnaId)
+      if (!body.porPadrino) execute(c, "DELETE FROM campana_valor_padrino WHERE campana_id = ? AND columna_id = ?", id, columnaId)
+    }
   }
   def ordenarColumnas(id: Int, body: OrdenarColumnasCampana): Unit = transaction { c =>
     editable(c, id)
@@ -307,7 +343,7 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
 
   def guardarCelda(id: Int, participanteId: Int, columnaId: Int, body: GuardarCeldaCampana): ValorCampana = transaction { c =>
     version(body.version); editable(c, id)
-    val columna = query(c, "SELECT tipo, clave, mensaje, destinatario, version, opciones FROM campana_columna WHERE campana_id = ? AND id = ? FOR SHARE", id, columnaId)(rs => (rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getString(6)))
+    val columna = query(c, "SELECT tipo, clave, mensaje, destinatario, version, opciones, por_padrino FROM campana_columna WHERE campana_id = ? AND id = ? FOR SHARE", id, columnaId)(rs => (rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getString(6), rs.getBoolean(7)))
       .headOption.getOrElse(throw CampanaError(404, "La columna ya no existe."))
     if (columna._1 == "ficha") throw CampanaError(400, "Esta columna muestra un dato de la ficha; edítalo en la ficha de la persona.")
     columna._1 match {
@@ -326,17 +362,32 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
       if (!body.columnaVersion.contains(columna._5)) conflict()
       if ((body.valor \ "texto").as[String] != columna._3) throw CampanaError(409, "El mensaje cambió. Actualiza la campaña.")
     }
-    val padrino = query(c, "SELECT padrino_id FROM campana_participante WHERE campana_id = ? AND id = ? FOR SHARE", id, participanteId)(rs => Option(rs.getObject(1)))
+    val padrino = query(c, "SELECT padrino_id FROM campana_participante WHERE campana_id = ? AND id = ? FOR SHARE", id, participanteId)(rs => Option(rs.getObject(1)).map(_ => rs.getInt(1)))
       .headOption.getOrElse(throw CampanaError(404, "El participante ya no existe."))
     if (Set("ficha_enviada", "agradecimiento").contains(columna._2) && body.valor == JsBoolean(true) && padrino.isEmpty)
       throw CampanaError(400, "Asigna un padrino antes de marcar el envío.")
     if (columna._1 == "whatsapp" && columna._4 == "colaborador" && (body.valor \ "enviado").as[Boolean] && padrino.isEmpty)
       throw CampanaError(400, "Asigna un padrino antes de marcar el envío.")
-    val result = if (body.version == 0) query(c, """INSERT INTO campana_valor(campana_id, participante_id, columna_id, valor, version)
-      VALUES (?, ?, ?, ?::jsonb, 1) ON CONFLICT DO NOTHING RETURNING version, actualizado_en""", id, participanteId, columnaId, Json.stringify(body.valor))(readValor(body.valor))
-    else query(c, """UPDATE campana_valor SET valor = ?::jsonb, version = version + 1, actualizado_en = CURRENT_TIMESTAMP
-      WHERE campana_id = ? AND participante_id = ? AND columna_id = ? AND version = ? RETURNING version, actualizado_en""",
-      Json.stringify(body.valor), id, participanteId, columnaId, body.version)(readValor(body.valor))
+    // En columnas por padrino, el valor de un padrino adicional se guarda aparte; el del principal, como siempre.
+    val adicional = body.padrinoId.filterNot(padrino.contains)
+    adicional.foreach { pid =>
+      if (!columna._7) throw CampanaError(400, "Esta columna tiene un solo valor por beneficiario.")
+      if (!adicionales(c, id, participanteId).contains(pid)) throw CampanaError(409, "Esa persona ya no es padrino ni madrina de este participante. Actualiza la campaña.")
+    }
+    val result = adicional match {
+      case Some(pid) =>
+        if (body.version == 0) query(c, """INSERT INTO campana_valor_padrino(campana_id, participante_id, columna_id, padrino_id, valor, version)
+          VALUES (?, ?, ?, ?, ?::jsonb, 1) ON CONFLICT DO NOTHING RETURNING version, actualizado_en""", id, participanteId, columnaId, pid, Json.stringify(body.valor))(readValor(body.valor))
+        else query(c, """UPDATE campana_valor_padrino SET valor = ?::jsonb, version = version + 1, actualizado_en = CURRENT_TIMESTAMP
+          WHERE campana_id = ? AND participante_id = ? AND columna_id = ? AND padrino_id = ? AND version = ? RETURNING version, actualizado_en""",
+          Json.stringify(body.valor), id, participanteId, columnaId, pid, body.version)(readValor(body.valor))
+      case None =>
+        if (body.version == 0) query(c, """INSERT INTO campana_valor(campana_id, participante_id, columna_id, valor, version)
+          VALUES (?, ?, ?, ?::jsonb, 1) ON CONFLICT DO NOTHING RETURNING version, actualizado_en""", id, participanteId, columnaId, Json.stringify(body.valor))(readValor(body.valor))
+        else query(c, """UPDATE campana_valor SET valor = ?::jsonb, version = version + 1, actualizado_en = CURRENT_TIMESTAMP
+          WHERE campana_id = ? AND participante_id = ? AND columna_id = ? AND version = ? RETURNING version, actualizado_en""",
+          Json.stringify(body.valor), id, participanteId, columnaId, body.version)(readValor(body.valor))
+    }
     result.headOption.getOrElse(conflict())
   }
   private def readValor(valor: JsValue)(rs: ResultSet): ValorCampana =

@@ -89,6 +89,13 @@ class CampanasRoutes(repo: CampanaRepository)(implicit cc: castor.Context, log: 
     repo.configurarOpciones(id, columnaId, Json.parse(request.text()).as[ConfigurarOpcionesCampana])
     respond(Json.obj("mensaje" -> "Opciones actualizadas"))
   }
+  @cask.options("/api/campanas/:id/columnas/:columnaId/por-padrino")
+  def porPadrinoOptions(id: Int, columnaId: Int) = corsOptions()
+  @cask.put("/api/campanas/:id/columnas/:columnaId/por-padrino")
+  def porPadrino(id: Int, columnaId: Int, request: cask.Request) = safely {
+    repo.configurarPorPadrino(id, columnaId, Json.parse(request.text()).as[ConfigurarPorPadrinoCampana])
+    respond(Json.obj("mensaje" -> "Columna actualizada"))
+  }
   @cask.put("/api/campanas/:id/columnas/:columnaId/mensaje")
   def mensaje(id: Int, columnaId: Int, request: cask.Request) = safely {
     repo.configurarMensaje(id, columnaId, Json.parse(request.text()).as[ConfigurarMensajeCampana])

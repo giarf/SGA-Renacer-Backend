@@ -109,6 +109,45 @@ class CampanasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     r.quitarParticipante(id, row)
     assert(r.detalle(id).participantes.isEmpty)
   }
+  test("columnas por padrino guardan un valor para cada padrino y el adicional hereda el suyo al ser promovido") {
+    val r = repo; val id = campaign(); val row = r.agregarParticipante(id, RegistrarParticipante(1))
+    r.asignarPadrino(id, row, AsignarPadrino(Some(3), 1))
+    r.agregarPadrino(id, row, AgregarPadrino(4, 2))
+    val obs = r.detalle(id).columnas.find(_.clave.contains("observaciones")).get
+    val compartida = r.detalle(id).columnas.find(_.clave.contains("recibido")).get.id
+    assert(intercept[CampanaError](r.guardarCelda(id, row, obs.id, GuardarCeldaCampana(JsString("x"), 0, padrinoId = Some(4)))).status == 400)
+    assert(intercept[CampanaError](r.configurarPorPadrino(id, obs.id, ConfigurarPorPadrinoCampana(true, obs.version + 1))).status == 409)
+    r.configurarPorPadrino(id, obs.id, ConfigurarPorPadrinoCampana(true, obs.version))
+    val video = r.agregarColumna(id, CrearColumnaCampana("Video", "boolean", porPadrino = true))
+    r.guardarCelda(id, row, obs.id, GuardarCeldaCampana(JsString("De Carolina"), 0, padrinoId = Some(3)))
+    r.guardarCelda(id, row, obs.id, GuardarCeldaCampana(JsString("De José"), 0, padrinoId = Some(4)))
+    r.guardarCelda(id, row, video, GuardarCeldaCampana(JsBoolean(true), 0, padrinoId = Some(4)))
+    assert(intercept[CampanaError](r.guardarCelda(id, row, obs.id, GuardarCeldaCampana(JsString("otra"), 0, padrinoId = Some(4)))).status == 409)
+    assert(intercept[CampanaError](r.guardarCelda(id, row, compartida, GuardarCeldaCampana(JsBoolean(true), 0, padrinoId = Some(4)))).status == 400)
+    assert(intercept[CampanaError](r.guardarCelda(id, row, obs.id, GuardarCeldaCampana(JsString("x"), 0, padrinoId = Some(2)))).status == 409)
+    val d = r.detalle(id)
+    assert(d.columnas.find(_.id == video).exists(_.porPadrino))
+    val p = d.participantes.head
+    assert(p.valores(obs.id.toString).valor == JsString("De Carolina") && !p.valores.contains(video.toString))
+    assert(p.valoresPadrinos("4")(obs.id.toString).valor == JsString("De José") && p.valoresPadrinos("4")(video.toString).valor == JsBoolean(true))
+    // Quitar al principal deja a José con sus propios valores.
+    r.quitarPadrino(id, row, 3, p.version)
+    val promovido = r.detalle(id).participantes.head
+    assert(promovido.valores(obs.id.toString).valor == JsString("De José") && promovido.valores(video.toString).valor == JsBoolean(true))
+    assert(promovido.valoresPadrinos.isEmpty)
+    // Quitar a un adicional borra sus valores.
+    r.agregarPadrino(id, row, AgregarPadrino(3, promovido.version))
+    r.guardarCelda(id, row, obs.id, GuardarCeldaCampana(JsString("Vuelve Carolina"), 0, padrinoId = Some(3)))
+    r.quitarPadrino(id, row, 3, promovido.version + 1)
+    assert(r.detalle(id).participantes.head.valoresPadrinos.isEmpty)
+    // Desactivar la columna por padrino conserva solo el valor del principal.
+    r.agregarPadrino(id, row, AgregarPadrino(3, promovido.version + 2))
+    r.guardarCelda(id, row, video, GuardarCeldaCampana(JsBoolean(false), 0, padrinoId = Some(3)))
+    val v = r.detalle(id).columnas.find(_.id == video).get.version
+    r.configurarPorPadrino(id, video, ConfigurarPorPadrinoCampana(false, v))
+    val fin = r.detalle(id).participantes.head
+    assert(fin.valoresPadrinos.isEmpty && fin.valores(video.toString).valor == JsBoolean(true))
+  }
   test("cambiar padrino reinicia comunicaciones y rechaza ediciones desactualizadas") {
     val r = repo; val id = campaign(); val row = r.agregarParticipante(id, RegistrarParticipante(1))
     val col = r.detalle(id).columnas.find(_.clave.contains("ficha_enviada")).get.id

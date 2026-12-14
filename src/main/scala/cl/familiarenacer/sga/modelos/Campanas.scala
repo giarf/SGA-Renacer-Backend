@@ -13,7 +13,9 @@ case class AgregarPadrino(padrinoId: Int, version: Int)
 case class ContactoCampana(id: Int, nombreCompleto: String, telefono: Option[String], gestor: Option[String] = None, ficha: Option[JsObject] = None)
 case class OpcionCampana(id: String, nombre: String)
 case class ConfigurarOpcionesCampana(opciones: List[OpcionCampana], version: Int)
-case class CrearColumnaCampana(nombre: String, tipo: String, campo: Option[String] = None, opciones: List[OpcionCampana] = Nil)
+case class CrearColumnaCampana(nombre: String, tipo: String, campo: Option[String] = None, opciones: List[OpcionCampana] = Nil, porPadrino: Boolean = false)
+/** Activa o desactiva que una columna guarde un valor distinto para cada padrino del participante. */
+case class ConfigurarPorPadrinoCampana(porPadrino: Boolean, version: Int)
 
 /** Datos de la ficha de una persona que pueden mostrarse como columna de solo lectura en una campaña. */
 object CampanaFicha {
@@ -25,13 +27,21 @@ object CampanaFicha {
     case _ => throw CampanaError(400, "Selecciona un dato de la ficha válido.")
   }
 }
-case class ColumnaCampana(id: Int, nombre: String, tipo: String, clave: Option[String], mensaje: String, destinatario: String, version: Int, opciones: List[OpcionCampana] = Nil)
+case class ColumnaCampana(id: Int, nombre: String, tipo: String, clave: Option[String], mensaje: String, destinatario: String, version: Int, opciones: List[OpcionCampana] = Nil,
+  porPadrino: Boolean = false)
+object ColumnaCampana {
+  /** Tipos que pueden guardar un valor por padrino (los mensajes al padrino ya se registran por cada uno). */
+  val tiposPorPadrino: Set[String] = Set("boolean", "text", "number", "select", "rating")
+}
 case class OrdenarColumnasCampana(columnas: List[Int])
 case class ConfigurarMensajeCampana(mensaje: String, destinatario: String, version: Int)
-case class GuardarCeldaCampana(valor: JsValue, version: Int, columnaVersion: Option[Int] = None)
+/** padrinoId: en columnas por padrino, de qué padrino es el valor (sin él, o con el principal, es el del principal). */
+case class GuardarCeldaCampana(valor: JsValue, version: Int, columnaVersion: Option[Int] = None, padrinoId: Option[Int] = None)
 case class ValorCampana(valor: JsValue, version: Int, actualizadoEn: String)
 case class ParticipanteCampana(id: Int, beneficiario: ContactoCampana, padrino: Option[ContactoCampana], version: Int, valores: Map[String, ValorCampana],
-  padrinosAdicionales: List[ContactoCampana] = Nil) {
+  padrinosAdicionales: List[ContactoCampana] = Nil,
+  /** Valores de las columnas por padrino de cada padrino adicional, por id del padrino (los del principal están en `valores`). */
+  valoresPadrinos: Map[String, Map[String, ValorCampana]] = Map.empty) {
   /** Padrino principal seguido de los adicionales, en el orden en que se agregaron. */
   def padrinos: List[ContactoCampana] = padrino.toList ++ padrinosAdicionales
 }
@@ -58,6 +68,7 @@ object CampanasJson {
   implicit val ordenarColumnasFormat: OFormat[OrdenarColumnasCampana] = Json.format[OrdenarColumnasCampana]
   implicit val crearColumnaCampanaFormat: OFormat[CrearColumnaCampana] = Json.using[Json.WithDefaultValues].format[CrearColumnaCampana]
   implicit val celdaFormat: OFormat[GuardarCeldaCampana] = Json.format[GuardarCeldaCampana]
+  implicit val porPadrinoFormat: OFormat[ConfigurarPorPadrinoCampana] = Json.format[ConfigurarPorPadrinoCampana]
   implicit val campanaFormat: OFormat[Campana] = Json.format[Campana]
   implicit val crearFormat: OFormat[CrearCampana] = Json.using[Json.WithDefaultValues].format[CrearCampana]
   implicit val estadoFormat: OFormat[CambiarEstadoCampana] = Json.format[CambiarEstadoCampana]
@@ -65,7 +76,7 @@ object CampanasJson {
   implicit val asignarFormat: OFormat[AsignarPadrino] = Json.format[AsignarPadrino]
   implicit val agregarPadrinoFormat: OFormat[AgregarPadrino] = Json.format[AgregarPadrino]
   implicit val contactoFormat: OFormat[ContactoCampana] = Json.format[ContactoCampana]
-  implicit val columnaFormat: OFormat[ColumnaCampana] = Json.format[ColumnaCampana]
+  implicit val columnaFormat: OFormat[ColumnaCampana] = Json.using[Json.WithDefaultValues].format[ColumnaCampana]
   implicit val valorFormat: OFormat[ValorCampana] = Json.format[ValorCampana]
   implicit val participanteFormat: OFormat[ParticipanteCampana] = Json.using[Json.WithDefaultValues].format[ParticipanteCampana]
   implicit val detalleFormat: OFormat[DetalleCampana] = Json.format[DetalleCampana]

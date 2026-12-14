@@ -107,7 +107,9 @@ class HerramientasCampanas(repo: CampanaRepository) {
           "padrino" -> p.padrino.map(personaJson),
           "padrinos" -> p.padrinos.map(a => personaJson(a) ++ Json.obj("gestor" -> a.gestor)),
           "gestorDelPadrino" -> p.padrino.flatMap(_.gestor),
-          "valores" -> JsObject(columnas.map(c => c.nombre -> valorCelda(c, p)))
+          "valores" -> JsObject(columnas.map(c => c.nombre -> valorCelda(c, p))),
+          "valoresPorPadrino" -> JsObject(if (p.padrinosAdicionales.isEmpty) Nil else p.padrinos.map(a => a.nombreCompleto -> JsObject(
+            columnas.filter(c => c.porPadrino || (c.tipo == "ficha" && c.clave.exists(_.startsWith("padrino.")))).map(c => c.nombre -> valorCelda(c, p, Some(a))))))
         )
       }
     )
@@ -197,20 +199,23 @@ class HerramientasCampanas(repo: CampanaRepository) {
     c.tipo match {
       case "ficha" => base ++ Json.obj("datoFicha" -> c.clave, "soloLectura" -> true)
       case "whatsapp" => base ++ Json.obj("destinatario" -> destinatarioLegible(c.destinatario), "mensaje" -> c.mensaje)
-      case "select" => base ++ Json.obj("opciones" -> c.opciones)
-      case _ => base
+      case "select" => base ++ Json.obj("opciones" -> c.opciones) ++ (if (c.porPadrino) Json.obj("porPadrino" -> true) else Json.obj())
+      case _ => base ++ (if (c.porPadrino) Json.obj("porPadrino" -> true) else Json.obj())
     }
   }
 
   private def personaJson(c: ContactoCampana): JsObject = Json.obj("id" -> c.id, "nombre" -> c.nombreCompleto, "telefono" -> c.telefono)
 
   /** Valor de una celda: el guardado, el dato de la ficha o "enviado"/"pendiente" para mensajes; null si está vacía. */
-  def valorCelda(c: ColumnaCampana, p: ParticipanteCampana): JsValue = {
-    val guardado = p.valores.get(c.id.toString).map(_.valor).filter(_ != JsNull)
+  def valorCelda(c: ColumnaCampana, p: ParticipanteCampana, de: Option[ContactoCampana] = None): JsValue = {
+    val padrino = de.orElse(p.padrino)
+    val esAdicional = c.porPadrino && padrino.exists(a => !p.padrino.exists(_.id == a.id))
+    val valores = if (esAdicional) p.valoresPadrinos.getOrElse(padrino.get.id.toString, Map.empty) else p.valores
+    val guardado = valores.get(c.id.toString).map(_.valor).filter(_ != JsNull)
     c.tipo match {
       case "ficha" => c.clave.map(_.split('.')).collect {
         case Array("beneficiario", dato) => p.beneficiario.ficha.flatMap(f => (f \ dato).toOption)
-        case Array("padrino", dato) => p.padrino.flatMap(_.ficha).flatMap(f => (f \ dato).toOption)
+        case Array("padrino", dato) => padrino.flatMap(_.ficha).flatMap(f => (f \ dato).toOption)
       }.flatten.getOrElse(JsNull)
       case "whatsapp" => JsString(if (guardado.flatMap(v => (v \ "enviado").asOpt[Boolean]).contains(true)) "enviado" else "pendiente")
       case "select" => guardado.flatMap(_.asOpt[String]).flatMap(id => c.opciones.find(_.id == id)).map(o => JsString(o.nombre)).getOrElse(JsNull)

@@ -150,7 +150,9 @@ object OperacionesApi {
       Json.obj("opciones" -> Json.arr(Json.obj("id" -> "s", "nombre" -> "S")), "version" -> 1)),
     "PUT /api/campanas/:id/columnas/:columnaId/mensaje" -> d("Edita la plantilla de WhatsApp (destinatario beneficiario o colaborador).",
       Json.obj("mensaje" -> "Hola {nombre}", "destinatario" -> "colaborador", "version" -> 1)),
-    "PUT /api/campanas/:id/participantes/:participanteId/valores/:columnaId" -> d("Guarda una celda. version de la celda (0 si está vacía); columnaVersion para select o whatsapp.",
+    "PUT /api/campanas/:id/columnas/:columnaId/por-padrino" -> d("Activa (o desactiva) que una columna boolean, text, number, select o rating guarde un valor distinto para cada padrino. Al desactivarla se conservan solo los del principal.",
+      Json.obj("porPadrino" -> true, "version" -> 1)),
+    "PUT /api/campanas/:id/participantes/:participanteId/valores/:columnaId" -> d("Guarda una celda. version de la celda (0 si está vacía); columnaVersion para select o whatsapp. En columnas porPadrino, padrinoId indica de qué padrino adicional es el valor (sus versiones están en valoresPadrinos).",
       Json.obj("valor" -> true, "version" -> 0)),
 
     // Tareas

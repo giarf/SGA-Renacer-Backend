@@ -56,3 +56,17 @@ CREATE TABLE IF NOT EXISTS campana_padrino_adicional (
   FOREIGN KEY (campana_id, participante_id) REFERENCES campana_participante(campana_id, id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS campana_padrino_adicional_padrino ON campana_padrino_adicional(padrino_id);
+-- Columnas con un valor por padrino: el del principal sigue en campana_valor; el de cada adicional, aquí.
+ALTER TABLE campana_columna ADD COLUMN IF NOT EXISTS por_padrino BOOLEAN NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS campana_valor_padrino (
+  campana_id INTEGER NOT NULL,
+  participante_id INTEGER NOT NULL,
+  columna_id INTEGER NOT NULL,
+  padrino_id INTEGER NOT NULL,
+  valor JSONB NOT NULL,
+  version INTEGER NOT NULL CHECK (version > 0),
+  actualizado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (campana_id, participante_id, columna_id, padrino_id),
+  FOREIGN KEY (campana_id, participante_id, padrino_id) REFERENCES campana_padrino_adicional(campana_id, participante_id, padrino_id) ON DELETE CASCADE,
+  FOREIGN KEY (campana_id, columna_id) REFERENCES campana_columna(campana_id, id) ON DELETE CASCADE
+);
