@@ -192,7 +192,7 @@ class HerramientasCampanas(repo: CampanaRepository) {
   // ===== Formato =====
 
   private def campanaJson(c: Campana): JsObject = Json.obj("id" -> c.id, "nombre" -> c.nombre, "fecha" -> c.fecha.toString,
-    "estado" -> c.estado, "descripcion" -> c.descripcion, "totalParticipantes" -> c.totalParticipantes, "sinPadrino" -> c.sinPadrino)
+    "estado" -> c.estado, "descripcion" -> c.descripcion, "totalParticipantes" -> c.totalParticipantes, "sinPadrino" -> c.sinPadrino, "usaPadrinos" -> c.usaPadrinos)
 
   private def columnaJson(c: ColumnaCampana): JsObject = {
     val base = Json.obj("id" -> c.id, "nombre" -> c.nombre, "tipo" -> c.tipo, "tipoLegible" -> tipoLegible(c.tipo))

@@ -137,6 +137,7 @@ object OperacionesApi {
     "POST /api/campanas" -> d("Crea una campaña. plantilla: apadrinamiento o personalizada.", Json.obj("nombre" -> "Navidad 2026", "fecha" -> "2026-12-24", "descripcion" -> "", "plantilla" -> "apadrinamiento")),
     "GET /api/campanas/:id" -> d("Detalle de una campaña con IDs y versiones de columnas, participantes y celdas. Consúltalo antes de editar."),
     "PUT /api/campanas/:id/estado" -> d("Cambia el estado (borrador, activa, cerrada) con la versión actual de la campaña.", Json.obj("estado" -> "activa", "version" -> 1)),
+    "PUT /api/campanas/:id/usa-padrinos" -> d("Muestra u oculta al padrino / madrina en la campaña con su versión actual. Ocultarlo no borra las asignaciones.", Json.obj("usaPadrinos" -> false, "version" -> 1)),
     "POST /api/campanas/:id/participantes" -> d("Agrega a un beneficiario.", Json.obj("beneficiarioId" -> 12)),
     "PUT /api/campanas/:id/participantes/:participanteId/padrino" -> d("Asigna o reemplaza el padrino principal (o null para quitarlo) con la versión del participante. Para un segundo padrino usa POST .../padrinos.", Json.obj("padrinoId" -> 20, "version" -> 1)),
     "POST /api/campanas/:id/participantes/:participanteId/padrinos" -> d("Agrega otro padrino o madrina al participante (p. ej. un segundo padrino) con la versión del participante. Si no tenía, queda como principal.", Json.obj("padrinoId" -> 21, "version" -> 2)),

@@ -38,7 +38,8 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     (SELECT COUNT(*) FROM campana_participante p WHERE p.campana_id = c.id AND p.padrino_id IS NULL) AS sin_padrino
     FROM campana c"""
   private def readCampana(rs: ResultSet): Campana = Campana(rs.getInt("id"), rs.getString("nombre"), rs.getDate("fecha").toLocalDate,
-    rs.getString("descripcion"), rs.getString("estado"), rs.getInt("version"), rs.getInt("total"), rs.getInt("sin_padrino"))
+    rs.getString("descripcion"), rs.getString("estado"), rs.getInt("version"), rs.getInt("total"), rs.getInt("sin_padrino"),
+    rs.getBoolean("usa_padrinos"))
   def listar(): List[Campana] = connection(c => query(c, select + " ORDER BY c.fecha DESC, c.id DESC")(readCampana))
 
   def crear(body: CrearCampana): Int = {
@@ -46,7 +47,8 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     if (body.descripcion.length > 2000) throw CampanaError(400, "La descripción admite hasta 2000 caracteres.")
     if (!Set("apadrinamiento", "personalizada").contains(body.plantilla)) throw CampanaError(400, "Plantilla inválida.")
     transaction { c =>
-      val id = query(c, "INSERT INTO campana(nombre, fecha, descripcion) VALUES (?, ?, ?) RETURNING id", nombre, body.fecha, body.descripcion.trim)(_.getInt(1)).head
+      val id = query(c, "INSERT INTO campana(nombre, fecha, descripcion, usa_padrinos) VALUES (?, ?, ?, ?) RETURNING id", nombre, body.fecha, body.descripcion.trim,
+        body.plantilla == "apadrinamiento")(_.getInt(1)).head
       if (body.plantilla == "apadrinamiento") {
         val columnas = Seq(
           ("Gustos y preferencias", "text", "gustos"), ("Ficha enviada", "boolean", "ficha_enviada"),
@@ -74,6 +76,14 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     if (!Set("borrador", "activa", "cerrada").contains(body.estado)) throw CampanaError(400, "Estado inválido.")
     if (query(c, "SELECT id FROM campana WHERE id = ? FOR UPDATE", id)(_.getInt(1)).isEmpty) throw CampanaError(404, "La campaña ya no existe.")
     if (execute(c, "UPDATE campana SET estado = ?, version = version + 1 WHERE id = ? AND version = ?", body.estado, id, body.version) == 0) conflict()
+  }
+
+  def configurarUsaPadrinos(id: Int, body: ConfigurarUsaPadrinosCampana): Unit = transaction { c =>
+    version(body.version)
+    val estado = query(c, "SELECT estado FROM campana WHERE id = ? FOR UPDATE", id)(_.getString(1)).headOption
+      .getOrElse(throw CampanaError(404, "La campaña ya no existe."))
+    if (estado == "cerrada") throw CampanaError(409, "La campaña está cerrada. Reábrela para editar.")
+    if (execute(c, "UPDATE campana SET usa_padrinos = ?, version = version + 1 WHERE id = ? AND version = ?", body.usaPadrinos, id, body.version) == 0) conflict()
   }
 
   def detalle(id: Int): DetalleCampana = transaction { c =>
@@ -273,8 +283,9 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
     val porPadrino = body.porPadrino && ColumnaCampana.tiposPorPadrino.contains(tipo)
     transaction { c =>
       editable(c, id)
-      try query(c, """INSERT INTO campana_columna(campana_id, nombre, tipo, clave, opciones, por_padrino, orden)
-        VALUES (?, ?, ?, ?, ?::jsonb, ?, (SELECT COALESCE(MAX(orden), 0) + 1 FROM campana_columna WHERE campana_id = ?)) RETURNING id""", id, nombre, tipo, clave.orNull, Json.stringify(Json.toJson(opciones)), porPadrino, id)(_.getInt(1)).head
+      try query(c, """INSERT INTO campana_columna(campana_id, nombre, tipo, clave, opciones, por_padrino, orden, destinatario)
+        VALUES (?, ?, ?, ?, ?::jsonb, ?, (SELECT COALESCE(MAX(orden), 0) + 1 FROM campana_columna WHERE campana_id = ?),
+          (SELECT CASE WHEN usa_padrinos THEN 'colaborador' ELSE 'beneficiario' END FROM campana WHERE id = ?)) RETURNING id""", id, nombre, tipo, clave.orNull, Json.stringify(Json.toJson(opciones)), porPadrino, id, id)(_.getInt(1)).head
       catch { case e: java.sql.SQLException if e.getSQLState == "23505" && clave.nonEmpty =>
         throw CampanaError(409, "Ese dato de la ficha ya está como columna en esta campaña.") }
     }

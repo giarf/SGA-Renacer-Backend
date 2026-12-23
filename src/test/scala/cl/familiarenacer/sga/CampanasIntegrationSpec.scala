@@ -215,6 +215,21 @@ class CampanasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(despues.columnas.map(_.id) == originales && !despues.participantes.head.valores.contains(nueva.toString))
     assert(intercept[CampanaError](r.quitarColumna(id, nueva)).status == 404)
   }
+  test("una campaña puede ocultar al padrino sin perder asignaciones y sus mensajes nuevos van al beneficiario") {
+    val r = repo; val id = campaign(); val row = r.agregarParticipante(id, RegistrarParticipante(1))
+    r.asignarPadrino(id, row, AsignarPadrino(Some(3), 1))
+    assert(r.detalle(id).campana.usaPadrinos)
+    r.configurarUsaPadrinos(id, ConfigurarUsaPadrinosCampana(false, 1))
+    val aviso = r.agregarColumna(id, CrearColumnaCampana("Aviso", "whatsapp"))
+    val d = r.detalle(id)
+    assert(!d.campana.usaPadrinos && d.participantes.head.padrino.exists(_.id == 3))
+    assert(d.columnas.find(_.id == aviso).get.destinatario == "beneficiario")
+    assert(intercept[CampanaError](r.configurarUsaPadrinos(id, ConfigurarUsaPadrinosCampana(true, 1))).status == 409)
+    r.configurarUsaPadrinos(id, ConfigurarUsaPadrinosCampana(true, 2))
+    assert(r.detalle(id).campana.usaPadrinos)
+    val general = r.crear(CrearCampana("Cena", LocalDate.of(2026, 12, 24), plantilla = "personalizada"))
+    assert(!r.detalle(general).campana.usaPadrinos)
+  }
   test("campañas aisladas, casillas tipadas y cierre con control de versión") {
     val r = repo; val id = campaign(); val other = campaign()
     val row = r.agregarParticipante(id, RegistrarParticipante(1))

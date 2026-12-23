@@ -3,9 +3,12 @@ package cl.familiarenacer.sga.modelos
 import java.time.LocalDate
 import play.api.libs.json._
 
-case class Campana(id: Int, nombre: String, fecha: LocalDate, descripcion: String, estado: String, version: Int, totalParticipantes: Int, sinPadrino: Int)
+case class Campana(id: Int, nombre: String, fecha: LocalDate, descripcion: String, estado: String, version: Int, totalParticipantes: Int, sinPadrino: Int,
+  usaPadrinos: Boolean = true)
 case class CrearCampana(nombre: String, fecha: LocalDate, descripcion: String = "", plantilla: String = "apadrinamiento")
 case class CambiarEstadoCampana(estado: String, version: Int)
+/** Muestra u oculta al padrino / madrina en la campaña; ocultarlo no borra las asignaciones. */
+case class ConfigurarUsaPadrinosCampana(usaPadrinos: Boolean, version: Int)
 case class RegistrarParticipante(beneficiarioId: Int)
 case class AsignarPadrino(padrinoId: Option[Int], version: Int)
 /** Agrega un padrino más a un participante: si aún no tiene, queda como principal (`padrino`); si ya tiene, como adicional. */
@@ -69,6 +72,7 @@ object CampanasJson {
   implicit val crearColumnaCampanaFormat: OFormat[CrearColumnaCampana] = Json.using[Json.WithDefaultValues].format[CrearColumnaCampana]
   implicit val celdaFormat: OFormat[GuardarCeldaCampana] = Json.format[GuardarCeldaCampana]
   implicit val porPadrinoFormat: OFormat[ConfigurarPorPadrinoCampana] = Json.format[ConfigurarPorPadrinoCampana]
+  implicit val usaPadrinosFormat: OFormat[ConfigurarUsaPadrinosCampana] = Json.format[ConfigurarUsaPadrinosCampana]
   implicit val campanaFormat: OFormat[Campana] = Json.format[Campana]
   implicit val crearFormat: OFormat[CrearCampana] = Json.using[Json.WithDefaultValues].format[CrearCampana]
   implicit val estadoFormat: OFormat[CambiarEstadoCampana] = Json.format[CambiarEstadoCampana]

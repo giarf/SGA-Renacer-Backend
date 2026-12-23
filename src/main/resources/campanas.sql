@@ -70,3 +70,5 @@ CREATE TABLE IF NOT EXISTS campana_valor_padrino (
   FOREIGN KEY (campana_id, participante_id, padrino_id) REFERENCES campana_padrino_adicional(campana_id, participante_id, padrino_id) ON DELETE CASCADE,
   FOREIGN KEY (campana_id, columna_id) REFERENCES campana_columna(campana_id, id) ON DELETE CASCADE
 );
+-- Las campañas que no son de apadrinamiento (p. ej. una cena) pueden ocultar al padrino / madrina.
+ALTER TABLE campana ADD COLUMN IF NOT EXISTS usa_padrinos BOOLEAN NOT NULL DEFAULT true;

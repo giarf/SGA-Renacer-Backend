@@ -48,6 +48,12 @@ class CampanasRoutes(repo: CampanaRepository)(implicit cc: castor.Context, log: 
   def estado(id: Int, request: cask.Request) = safely {
     repo.cambiarEstado(id, Json.parse(request.text()).as[CambiarEstadoCampana]); respond(Json.obj("mensaje" -> "Estado actualizado"))
   }
+  @cask.options("/api/campanas/:id/usa-padrinos")
+  def usaPadrinosOptions(id: Int) = corsOptions()
+  @cask.put("/api/campanas/:id/usa-padrinos")
+  def usaPadrinos(id: Int, request: cask.Request) = safely {
+    repo.configurarUsaPadrinos(id, Json.parse(request.text()).as[ConfigurarUsaPadrinosCampana]); respond(Json.obj("mensaje" -> "Campaña actualizada"))
+  }
   @cask.post("/api/campanas/:id/participantes")
   def agregar(id: Int, request: cask.Request) = safely { respond(Json.obj("id" -> repo.agregarParticipante(id, Json.parse(request.text()).as[RegistrarParticipante])), 201) }
   @cask.put("/api/campanas/:id/participantes/:participanteId/padrino")
