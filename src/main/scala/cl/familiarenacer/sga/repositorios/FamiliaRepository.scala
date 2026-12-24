@@ -1,6 +1,6 @@
 package cl.familiarenacer.sga.repositorios
 
-import cl.familiarenacer.sga.modelos.{Familia, Beneficiario, FamiliaMiembroDetalle}
+import cl.familiarenacer.sga.modelos.{Familia, Beneficiario, FamiliaDePersona, FamiliaMiembroDetalle, IntegranteFamilia}
 import io.getquill._
 import java.sql.DriverManager
 
@@ -144,6 +144,30 @@ class FamiliaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
         )
       }
       buffer.toList
+    } finally ps.close()
+  }
+
+  /** Familias a las que pertenece una persona, cada una con todos sus integrantes. */
+  def familiasDePersona(personaId: Int): List[FamiliaDePersona] = withConnection { conn =>
+    val ps = conn.prepareStatement(
+      """
+      SELECT f.id, coalesce(f.nombre_familia, '') AS nombre_familia, p.entidad_id,
+             trim(trim(p.nombres) || ' ' || trim(coalesce(p.apellidos, ''))) AS nombre, fm.rol_familiar
+      FROM familia_miembro propia
+      JOIN familia f ON f.id = propia.familia_id
+      JOIN familia_miembro fm ON fm.familia_id = f.id
+      JOIN persona_natural p ON p.entidad_id = fm.persona_id
+      WHERE propia.persona_id = ?
+      ORDER BY f.id, p.nombres, p.apellidos
+      """
+    )
+    try {
+      ps.setInt(1, personaId)
+      val rs = ps.executeQuery()
+      val filas = scala.collection.mutable.ListBuffer.empty[(Int, String, IntegranteFamilia)]
+      while (rs.next()) filas += ((rs.getInt("id"), rs.getString("nombre_familia"),
+        IntegranteFamilia(rs.getInt("entidad_id"), rs.getString("nombre"), Option(rs.getString("rol_familiar")).filter(_.nonEmpty))))
+      filas.toList.groupBy(_._1).toList.sortBy(_._1).map { case (id, fs) => FamiliaDePersona(id, fs.head._2, fs.map(_._3)) }
     } finally ps.close()
   }
 

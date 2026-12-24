@@ -27,6 +27,19 @@ class FamiliasRoutes(familiaRepo: FamiliaRepository)(implicit cc: castor.Context
   @cask.delete("/api/familias/:id/miembros/:personaId")
   def quitar(id: Int, personaId: Int) = quitarMiembroFamilia(id, personaId)
 
+  @cask.options("/api/personas/:id/familias")
+  def familiasDePersonaOptions(id: Int) = corsOptions()
+
+  @cask.get("/api/personas/:id/familias")
+  def familiasDePersona(id: Int) = {
+    try respond(Json.toJson(familiaRepo.familiasDePersona(id)))
+    catch {
+      case e: Exception =>
+        e.printStackTrace()
+        respond(Json.obj("error" -> "No se pudieron consultar las familias."), 500)
+    }
+  }
+
   @cask.options("/api/familias")
   def familiasOptions() = corsOptions()
 

@@ -68,6 +68,10 @@ case class FamiliaMiembroDetalle(
   observaciones: Option[String] = None
 )
 
+case class IntegranteFamilia(personaId: Int, nombreCompleto: String, rolFamiliar: Option[String] = None)
+/** Una familia de la persona consultada, con todos sus integrantes. */
+case class FamiliaDePersona(id: Int, nombreFamilia: String, integrantes: List[IntegranteFamilia])
+
 case class Etiqueta(
   id: Int,
   nombre: String,

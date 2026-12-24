@@ -47,6 +47,8 @@ trait ApiSupport {
   implicit val familiaFormat: OFormat[Familia] = Json.using[Json.WithDefaultValues].format[Familia]
   implicit val familiaMiembroFormat: OFormat[FamiliaMiembro] = Json.using[Json.WithDefaultValues].format[FamiliaMiembro]
   implicit val familiaMiembroDetalleFormat: OFormat[FamiliaMiembroDetalle] = Json.using[Json.WithDefaultValues].format[FamiliaMiembroDetalle]
+  implicit val integranteFamiliaFormat: OFormat[IntegranteFamilia] = Json.format[IntegranteFamilia]
+  implicit val familiaDePersonaFormat: OFormat[FamiliaDePersona] = Json.format[FamiliaDePersona]
   implicit val etiquetaFormat: OFormat[Etiqueta] = Json.using[Json.WithDefaultValues].format[Etiqueta]
   implicit val entidadEtiquetaFormat: OFormat[EntidadEtiqueta] = Json.using[Json.WithDefaultValues].format[EntidadEtiqueta]
   implicit val regionFormat: OFormat[Region] = Json.format[Region]

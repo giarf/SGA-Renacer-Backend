@@ -106,6 +106,7 @@ object OperacionesApi {
     "DELETE /api/etiquetas/:etiquetaId/entidades" -> d("Quita una etiqueta a varias personas.", Json.obj("entidadIds" -> Json.arr(10, 11))),
 
     // Familias
+    "GET /api/personas/:id/familias" -> d("Familias a las que pertenece una persona, con todos sus integrantes."),
     "GET /api/familias" -> d("Lista los grupos familiares."),
     "GET /api/familias/:id" -> d("Un grupo familiar."),
     "POST /api/familias" -> d("Crea un grupo familiar.", Json.obj("nombreFamilia" -> "Familia Pérez", "jefeHogarId" -> 10, "puntosVulnerabilidad" -> 0, "justificacionVulnerabilidad" -> "")),
