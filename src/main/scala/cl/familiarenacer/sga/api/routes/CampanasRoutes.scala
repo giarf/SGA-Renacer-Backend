@@ -11,6 +11,7 @@ import scala.util.control.NonFatal
 
 class CampanasRoutes(repo: CampanaRepository)(implicit cc: castor.Context, log: cask.Logger) extends cask.Routes with ApiSupport {
   private def safely(f: => cask.Response[String]): cask.Response[String] = try f catch {
+    case e: CampanaError if e.conflictos.nonEmpty => respond(Json.obj("error" -> e.mensaje, "conflictos" -> e.conflictos), e.status)
     case e: CampanaError => respond(Json.obj("error" -> e.mensaje), e.status)
     case e: AsistenciaError => respond(Json.obj("error" -> e.mensaje), e.status)
     case _: JsResultException => respond(Json.obj("error" -> "Revisa los datos y la fecha de la campaña."), 400)
@@ -111,6 +112,12 @@ class CampanasRoutes(repo: CampanaRepository)(implicit cc: castor.Context, log: 
   @cask.put("/api/campanas/:id/participantes/:participanteId/valores/:columnaId")
   def valor(id: Int, participanteId: Int, columnaId: Int, request: cask.Request) = safely {
     respond(Json.toJson(repo.guardarCelda(id, participanteId, columnaId, Json.parse(request.text()).as[GuardarCeldaCampana])))
+  }
+  @cask.options("/api/campanas/:id/valores-lote")
+  def valoresLoteOptions(id: Int) = corsOptions()
+  @cask.put("/api/campanas/:id/valores-lote")
+  def valoresLote(id: Int, request: cask.Request) = safely {
+    respond(Json.obj("celdas" -> repo.guardarLote(id, Json.parse(request.text()).as[GuardarLoteCampana])))
   }
   initialize()
 }

@@ -40,6 +40,13 @@ case class OrdenarColumnasCampana(columnas: List[Int])
 case class ConfigurarMensajeCampana(mensaje: String, destinatario: String, version: Int)
 /** padrinoId: en columnas por padrino, de qué padrino es el valor (sin él, o con el principal, es el del principal). */
 case class GuardarCeldaCampana(valor: JsValue, version: Int, columnaVersion: Option[Int] = None, padrinoId: Option[Int] = None)
+/** padrinoId: obligatorio en columnas por padrino si el participante tiene padrino, también para el principal. */
+case class CeldaLoteCampana(participanteId: Int, valor: JsValue, version: Int, padrinoId: Option[Int] = None)
+/** Varias celdas de una misma columna: se guardan todas o ninguna. */
+case class GuardarLoteCampana(columnaId: Int, columnaVersion: Int, celdas: List[CeldaLoteCampana])
+case class CeldaGuardadaCampana(participanteId: Int, padrinoId: Option[Int], valor: JsValue, version: Int, actualizadoEn: String)
+/** motivo: `cambio` (otra versión), `no_existe` (el participante), `sin_padrino` o `padrino_no_existe`. */
+case class ConflictoLoteCampana(participanteId: Int, padrinoId: Option[Int], motivo: String)
 case class ValorCampana(valor: JsValue, version: Int, actualizadoEn: String)
 case class ParticipanteCampana(id: Int, beneficiario: ContactoCampana, padrino: Option[ContactoCampana], version: Int, valores: Map[String, ValorCampana],
   padrinosAdicionales: List[ContactoCampana] = Nil,
@@ -49,7 +56,7 @@ case class ParticipanteCampana(id: Int, beneficiario: ContactoCampana, padrino: 
   def padrinos: List[ContactoCampana] = padrino.toList ++ padrinosAdicionales
 }
 case class DetalleCampana(campana: Campana, columnas: List[ColumnaCampana], participantes: List[ParticipanteCampana])
-case class CampanaError(status: Int, mensaje: String) extends RuntimeException(mensaje)
+case class CampanaError(status: Int, mensaje: String, conflictos: List[ConflictoLoteCampana] = Nil) extends RuntimeException(mensaje)
 
 object CampanaMensaje {
   def validar(valor: JsValue): Unit = {
@@ -71,6 +78,10 @@ object CampanasJson {
   implicit val ordenarColumnasFormat: OFormat[OrdenarColumnasCampana] = Json.format[OrdenarColumnasCampana]
   implicit val crearColumnaCampanaFormat: OFormat[CrearColumnaCampana] = Json.using[Json.WithDefaultValues].format[CrearColumnaCampana]
   implicit val celdaFormat: OFormat[GuardarCeldaCampana] = Json.format[GuardarCeldaCampana]
+  implicit val celdaLoteFormat: OFormat[CeldaLoteCampana] = Json.format[CeldaLoteCampana]
+  implicit val loteFormat: OFormat[GuardarLoteCampana] = Json.format[GuardarLoteCampana]
+  implicit val celdaGuardadaFormat: OFormat[CeldaGuardadaCampana] = Json.format[CeldaGuardadaCampana]
+  implicit val conflictoLoteFormat: OFormat[ConflictoLoteCampana] = Json.format[ConflictoLoteCampana]
   implicit val porPadrinoFormat: OFormat[ConfigurarPorPadrinoCampana] = Json.format[ConfigurarPorPadrinoCampana]
   implicit val usaPadrinosFormat: OFormat[ConfigurarUsaPadrinosCampana] = Json.format[ConfigurarUsaPadrinosCampana]
   implicit val campanaFormat: OFormat[Campana] = Json.format[Campana]

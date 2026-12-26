@@ -82,6 +82,9 @@ Detalles de `modificar_api`:
   texto. El campo es `boleta` si la ruta termina en `/boleta` y `foto` en otro caso. Máximo 10 MB (la foto de persona
   admite 5 MB). Ejemplos: `POST /api/personas/12/foto`, `POST /api/ingresos/compra/boleta` con `{"boletaCompraId": 25}`.
 - Los errores de la API vuelven como `isError: true` con el status y el mensaje (`400: El nombre es obligatorio`).
+- **Cambios en conjunto:** `PUT /api/campanas/:id/valores-lote` y `PUT /api/asistencia/eventos/:eventoId/valores-lote` guardan
+  varias celdas de una columna, todas o ninguna. Si alguna no se puede, el error trae también cuáles y por qué (hasta 500):
+  `409: No se guardó ningún cambio… Conflictos (1): [{"participanteId":31,"motivo":"cambio"}]`.
 
 | Variable | Valor por defecto | Uso |
 |----------|-------------------|-----|

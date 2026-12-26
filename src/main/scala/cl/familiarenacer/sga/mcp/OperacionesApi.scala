@@ -144,6 +144,8 @@ object OperacionesApi {
     "DELETE /api/asistencia/eventos/:eventoId/personas/:asistenciaId" -> d("Quita una asistencia (usa el id de asistencia, no el de la persona)."),
     "POST /api/asistencia/eventos/:eventoId/columnas" -> d("Agrega una columna: boolean, text o number.", Json.obj("nombre" -> "Recibió colación", "tipo" -> "boolean")),
     "DELETE /api/asistencia/eventos/:eventoId/columnas/:columnaId" -> d("Elimina una columna y sus valores."),
+    "PUT /api/asistencia/eventos/:eventoId/valores-lote" -> d("Guarda varias celdas de una columna de una vez (1 a 2000, sin repetir): todas o ninguna. version es la actual de cada celda (0 si está vacía). Si alguna no se puede, responde 409 con conflictos: motivo cambio (otra persona la modificó) o no_existe. Pide confirmación antes.",
+      Json.obj("columnaId" -> 4, "celdas" -> Json.arr(Json.obj("asistenciaId" -> 31, "valor" -> true, "version" -> 0), Json.obj("asistenciaId" -> 32, "valor" -> true, "version" -> 2)))),
     "PUT /api/asistencia/eventos/:eventoId/personas/:asistenciaId/valores/:columnaId" -> d("Guarda una celda. version es la actual de la celda (0 si está vacía).",
       Json.obj("valor" -> true, "version" -> 0)),
 
@@ -168,6 +170,8 @@ object OperacionesApi {
       Json.obj("mensaje" -> "Hola {nombre}", "destinatario" -> "colaborador", "version" -> 1)),
     "PUT /api/campanas/:id/columnas/:columnaId/por-padrino" -> d("Activa (o desactiva) que una columna boolean, text, number, select o rating guarde un valor distinto para cada padrino. Al desactivarla se conservan solo los del principal.",
       Json.obj("porPadrino" -> true, "version" -> 1)),
+    "PUT /api/campanas/:id/valores-lote" -> d("Guarda varias celdas de una columna boolean, text, number, select o rating de una vez (1 a 2000, sin repetir): todas o ninguna. columnaVersion es la de la columna y version la de cada celda (0 si está vacía). En columnas porPadrino envía padrinoId si el participante tiene padrino, también para el principal; en las demás no lo envíes. Si alguna no se puede, responde 409 con conflictos: motivo cambio, no_existe, sin_padrino o padrino_no_existe. Pide confirmación antes.",
+      Json.obj("columnaId" -> 7, "columnaVersion" -> 1, "celdas" -> Json.arr(Json.obj("participanteId" -> 31, "valor" -> true, "version" -> 0), Json.obj("participanteId" -> 32, "valor" -> true, "version" -> 2)))),
     "PUT /api/campanas/:id/participantes/:participanteId/valores/:columnaId" -> d("Guarda una celda. version de la celda (0 si está vacía); columnaVersion para select o whatsapp. En columnas porPadrino, padrinoId indica de qué padrino adicional es el valor (sus versiones están en valoresPadrinos).",
       Json.obj("valor" -> true, "version" -> 0)),
 

@@ -12,6 +12,11 @@ case class CrearEventoAsistencia(nombre: String, fecha: LocalDate, descripcion: 
 case class CrearColumnaAsistencia(nombre: String, tipo: String)
 case class RegistrarAsistencia(personaId: Int)
 case class GuardarValorAsistencia(valor: JsValue, version: Int)
+case class CeldaLoteAsistencia(asistenciaId: Int, valor: JsValue, version: Int)
+/** Varias celdas de una misma columna: se guardan todas o ninguna. */
+case class GuardarLoteAsistencia(columnaId: Int, celdas: List[CeldaLoteAsistencia])
+/** motivo: `cambio` (otra versión) o `no_existe` (la persona ya no está en la asistencia). */
+case class ConflictoLoteAsistencia(asistenciaId: Int, motivo: String)
 
 object AsistenciaJson {
   implicit val eventoFormat: OFormat[EventoAsistencia] = Json.format[EventoAsistencia]
@@ -23,11 +28,25 @@ object AsistenciaJson {
   implicit val crearColumnaFormat: OFormat[CrearColumnaAsistencia] = Json.format[CrearColumnaAsistencia]
   implicit val registrarFormat: OFormat[RegistrarAsistencia] = Json.format[RegistrarAsistencia]
   implicit val guardarFormat: OFormat[GuardarValorAsistencia] = Json.format[GuardarValorAsistencia]
+  implicit val celdaLoteFormat: OFormat[CeldaLoteAsistencia] = Json.format[CeldaLoteAsistencia]
+  implicit val loteFormat: OFormat[GuardarLoteAsistencia] = Json.format[GuardarLoteAsistencia]
+  implicit val conflictoLoteFormat: OFormat[ConflictoLoteAsistencia] = Json.format[ConflictoLoteAsistencia]
 }
 
-case class AsistenciaError(status: Int, mensaje: String) extends RuntimeException(mensaje)
+case class AsistenciaError(status: Int, mensaje: String, conflictos: List[ConflictoLoteAsistencia] = Nil) extends RuntimeException(mensaje)
 
 object AsistenciaValidacion {
+  val maximoLote = 2000
+
+  /** claves: lo que identifica a cada celda del lote. */
+  def lote(claves: List[Any]): Unit = {
+    if (claves.isEmpty || claves.size > maximoLote) throw AsistenciaError(400, s"Envía entre 1 y $maximoLote celdas.")
+    if (claves.distinct.size != claves.size) throw AsistenciaError(400, "Hay celdas repetidas.")
+  }
+
+  def mensajeConflictos(conflictos: Int, total: Int): String =
+    s"No se guardó ningún cambio: hay problemas en $conflictos de $total ${if (total == 1) "celda" else "celdas"}. Actualiza y revisa los datos antes de volver a guardar."
+
   def nombre(value: String): String = {
     val result = value.trim
     if (result.isEmpty || result.length > 120) throw AsistenciaError(400, "El nombre debe tener entre 1 y 120 caracteres.")

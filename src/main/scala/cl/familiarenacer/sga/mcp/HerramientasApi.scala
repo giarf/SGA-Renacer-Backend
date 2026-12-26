@@ -195,7 +195,11 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
   private def exigirOk(r: RespuestaApi): RespuestaApi =
     if (r.status < 400) r else {
       val mensaje = r.json.flatMap(j => (j \ "error").asOpt[String].orElse((j \ "mensaje").asOpt[String])).getOrElse(r.texto.take(500))
-      throw ErrorHerramienta(s"${r.status}: ${if (mensaje.trim.nonEmpty) mensaje else "La API rechazó la operación."}")
+      // En los cambios en conjunto la API dice qué celdas fallaron y por qué.
+      val conflictos = r.json.flatMap(j => (j \ "conflictos").asOpt[List[JsValue]]).getOrElse(Nil)
+      val detalle = if (conflictos.isEmpty) "" else s"\nConflictos (${conflictos.size}): ${Json.stringify(JsArray(conflictos.take(maxConflictos)))}" +
+        (if (conflictos.size > maxConflictos) s" y ${conflictos.size - maxConflictos} más." else "")
+      throw ErrorHerramienta(s"${r.status}: ${if (mensaje.trim.nonEmpty) mensaje else "La API rechazó la operación."}$detalle")
     }
 
   private def leerArchivo(a: JsObject, ruta: String): ArchivoApi = {
@@ -217,6 +221,8 @@ object HerramientasApi {
   val maxArchivoBytes: Int = 10 * 1024 * 1024
   /** Tope del texto que vuelve al modelo, para no llenar su contexto. */
   val maxCaracteres = 60000
+  /** Conflictos que se detallan en un error, por la misma razón. */
+  val maxConflictos = 500
 
   def normalizar(s: String): String = HerramientasCampanas.normalizar(s)
 
