@@ -14,14 +14,19 @@ object TipoAcceso {
   val secciones: Set[String] = Set(Entidades, Familias, Catalogo, Cuentas)
 }
 
-/** Lo que un miembro tiene compartido y vigente. */
-case class AccesosUsuario(secciones: Set[String] = Set.empty, eventos: Set[Int] = Set.empty, campanas: Set[Int] = Set.empty) {
+/** Lo que un miembro tiene compartido y vigente. `disponibles` es false si no se pudo leer: no concede nada, pero tampoco es "nada compartido". */
+case class AccesosUsuario(secciones: Set[String] = Set.empty, eventos: Set[Int] = Set.empty, campanas: Set[Int] = Set.empty, disponibles: Boolean = true) {
   def registros(tipo: String): Set[Int] = tipo match {
     case TipoAcceso.Evento => eventos
     case TipoAcceso.Campana => campanas
     case _ => Set.empty
   }
   def json: JsObject = Json.obj("secciones" -> secciones.toSeq.sorted, "eventos" -> eventos.toSeq.sorted, "campanas" -> campanas.toSeq.sorted)
+}
+
+object AccesosUsuario {
+  val noDisponibles: AccesosUsuario = AccesosUsuario(disponibles = false)
+  val mensajeNoDisponibles = "No se pudieron comprobar tus accesos compartidos. Intenta nuevamente en unos segundos."
 }
 
 case class Acceso(id: Int, tipo: String, recursoId: Option[Int], usuarioId: Int, usuarioNombre: String, otorgadoPor: String,

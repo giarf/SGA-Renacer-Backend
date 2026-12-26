@@ -11,7 +11,8 @@ import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 import play.api.libs.json._
 
-import java.net.InetSocketAddress
+import java.net.{InetSocketAddress, URI}
+import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.sql.DriverManager
 import java.time.{Instant, LocalDate}
 import java.util.UUID
@@ -55,9 +56,9 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
         precio_promedio_ponderado NUMERIC, precio_referencia NUMERIC, codigo_barras TEXT, origen_datos TEXT, precio_referencia_fecha DATE);
       INSERT INTO entidad(rut, tipo_entidad, telefono, correo, direccion, anotaciones) VALUES
         ('1-9', 'PersonaNatural', '+56911111111', 'ana@example.test ', 'Calle 1', 'reservado'), ('2-7', 'PersonaNatural', '+56922222222', 'otra@example.test', 'Calle 2', NULL);
-      INSERT INTO persona_natural(entidad_id, nombres, apellidos) VALUES (1, 'Ana', 'Pérez'), (2, 'Luz', 'Soto');
+      INSERT INTO persona_natural(entidad_id, nombres, apellidos, foto_url) VALUES (1, 'Ana', 'Pérez', '/api/personas/1/foto'), (2, 'Luz', 'Soto', '/api/personas/2/foto');
       INSERT INTO cuenta_financiera(nombre, saldo_actual) VALUES ('Caja', 5000);
-      INSERT INTO item_catalogo(nombre, stock_actual, valor_total_stock, precio_promedio_ponderado, precio_referencia, origen_datos) VALUES ('Arroz', 3, 3000, 1000, 1100, 'manual');""")
+      INSERT INTO item_catalogo(nombre, stock_actual, valor_total_stock, precio_promedio_ponderado, precio_referencia, codigo_barras, origen_datos) VALUES ('Arroz', 3, 3000, 1000, 1100, '7809591400144', 'manual');""")
     sql(Using.resource(scala.io.Source.fromResource("apoderados.sql"))(_.mkString))
     sql("INSERT INTO persona_apoderado VALUES (2, 1, 'Madre', TRUE, 'Vínculo inferido por apellido y teléfono 922222222')")
 
@@ -80,7 +81,8 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     private val filtro = new FiltroAutenticacion(sub => if (falla) throw new java.sql.SQLException("sin base") else accesos.vigentes(sub),
       _.flatMap(h => usuarios.get(h.stripPrefix("Bearer "))).toRight("Falta iniciar sesión"))
     private var puerto = 0
-    private lazy val api = new ClienteApiHttp(s"http://127.0.0.1:$puerto")
+    def base = s"http://127.0.0.1:$puerto"
+    private lazy val api = new ClienteApiHttp(base)
     private val app = new cask.Main {
       override def mainDecorators = Seq(filtro)
       private val personas = new EntidadRepository(ctx)
@@ -145,6 +147,9 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert((acceso \ "venceEn").get == JsNull && Instant.parse((acceso \ "creadoEn").as[String]).isBefore(Instant.now().plusSeconds(5)))
     assert(ids(ok(pedir("ana", "GET", "/asistencia/eventos"))) == Set(a) && pedir("ana", "GET", s"/asistencia/eventos/$b").status == 403)
     assert(pedir("beto", "GET", s"/asistencia/eventos/$a").status == 403)
+    // La ruta se lee igual que cask: con barras repetidas o dígitos codificados también entra a lo suyo.
+    ok(pedir("ana", "GET", s"//asistencia//eventos/$a"))
+    ok(pedir("ana", "GET", s"/asistencia/eventos/${a.toString.map(d => s"%3$d").mkString}"))
     // Barras repetidas o al final llegan al mismo handler: valen las mismas reglas.
     assert(pedir("ana", "GET", s"//asistencia/eventos/$b/").status == 403 && pedir("ana", "GET", "/personas/1/").status == 403)
     val asistencia = id(ok(pedir("jefa", "POST", s"/asistencia/eventos/$a/personas", Json.obj("personaId" -> 1)), 201))
@@ -193,12 +198,22 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(e.accesos.vigentes("sub-ana") == AccesosUsuario())
   }
 
-  test("si no se pueden leer los accesos, se deniega; la operación diaria sigue") {
+  test("mis accesos no se guardan en caché") {
+    val r = HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create(s"${e.base}/api/accesos/mios")).header("Authorization", "Bearer ana").build(),
+      HttpResponse.BodyHandlers.ofString())
+    assert(r.statusCode() == 200 && r.headers().firstValue("Cache-Control").orElse("") == "no-store")
+  }
+
+  test("si no se pueden leer los accesos responde 503 sin conceder nada; la operación diaria sigue") {
     limpiar(); val evento = nuevoEvento()
-    ok(compartir("evento_asistencia", Some(evento)), 201); ok(compartir("cuentas", None), 201)
+    ok(compartir("evento_asistencia", Some(evento)), 201); ok(compartir("cuentas", None), 201); ok(compartir("entidades", None), 201)
     e.falla = true
     try {
-      assert(pedir("ana", "GET", s"/asistencia/eventos/$evento").status == 403 && pedir("ana", "GET", "/cuentas/1").status == 403)
+      for (r <- Seq(s"/asistencia/eventos/$evento", "/asistencia/eventos", "/campanas", "/campanas/1", "/cuentas/1", "/personas/1/familias", "/accesos/mios"))
+        assert((ok(pedir("ana", "GET", r), 503) \ "error").as[String] == AccesosUsuario.mensajeNoDisponibles, r)
+      assert(pedir("ana", "DELETE", s"/asistencia/eventos/$evento").status == 503)
+      assert(pedir("ana", "POST", "/campanas", Json.obj()).status == 403 && pedir("externo", "GET", "/campanas").status == 403)
+      assert(ok(pedir("ana", "GET", "/personas")).as[List[JsObject]].forall(p => !p.keys("telefono")))
       assert((ok(pedir("ana", "GET", "/cuentas")) \ 0 \ "saldoActual").get == JsNull)
       ok(pedir("jefa", "GET", s"/asistencia/eventos/$evento"))
     } finally e.falla = false
@@ -206,7 +221,8 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
 
   test("datos mínimos sin la sección y respuesta completa con ella") {
     limpiar()
-    val propia = Json.obj("id" -> 1, "tipoEntidad" -> "PersonaNatural", "nombres" -> "Ana", "apellidos" -> "Pérez", "rut" -> "1-9", "correo" -> "ana@example.test ")
+    val propia = Json.obj("id" -> 1, "tipoEntidad" -> "PersonaNatural", "nombres" -> "Ana", "apellidos" -> "Pérez", "rut" -> "1-9", "correo" -> "ana@example.test ",
+      "fotoUrl" -> "/api/personas/1/foto")
     val ajena = Json.obj("id" -> 2, "tipoEntidad" -> "PersonaNatural", "nombres" -> "Luz", "apellidos" -> "Soto", "rut" -> "2-7")
     assert(ok(pedir("ana", "GET", "/personas")).as[List[JsObject]].toSet == Set(propia, ajena))
     assert(ok(pedir("ana", "GET", "/entidades?q=ana")) == Json.arr(Json.obj("id" -> 1, "identificador" -> "1-9", "nombreCompleto" -> "Ana Pérez")))
@@ -217,6 +233,8 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       assert((item \ "stockActual").as[Int] == 3 && (item \ "precioReferencia").as[Int] == 1100 && (item \ "precioPromedioPonderado").as[Int] == 1000)
       assert((item \ "valorTotalStock").asOpt[Int].isEmpty && (item \ "origenDatos").get == JsNull)
     }
+    def porCodigo() = (ok(pedir("ana", "GET", "/catalogo/codigo/7809591400144")) \ "item").as[JsObject]
+    assert((porCodigo() \ "stockActual").as[Int] == 3 && (porCodigo() \ "valorTotalStock").asOpt[Int].isEmpty && (porCodigo() \ "origenDatos").get == JsNull)
     ok(pedir("ana", "POST", "/personas/rapida", Json.obj("nombres" -> "Nueva", "apellidos" -> "Persona", "telefono" -> "912345678")), 201)
     assert(pedir("ana", "POST", "/cuentas", Json.obj("nombre" -> "X")).status == 403)
 
@@ -225,6 +243,7 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(completas.exists(p => id(p) == 2 && (p \ "telefono").as[String] == "+56922222222"))
     assert((ok(pedir("ana", "GET", "/cuentas")) \ 0 \ "saldoActual").as[Int] == 5000)
     assert((ok(pedir("ana", "GET", "/catalogo")) \ 0 \ "valorTotalStock").as[Int] == 3000)
+    assert((porCodigo() \ "valorTotalStock").as[Int] == 3000)
     ok(pedir("ana", "DELETE", s"/cuentas/${id(ok(pedir("ana", "POST", "/cuentas", Json.obj("nombre" -> "Temporal")), 201))}"))
     assert(pedir("ana", "GET", "/familias").status == 403)
   }
@@ -232,7 +251,8 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
   test("compartir valida los datos y no duplica, ni con recurso nulo ni en paralelo") {
     limpiar(); val evento = nuevoEvento()
     for (r <- Seq(compartir("inventado", None), compartir("campana", None), compartir("cuentas", Some(1)), compartir("cuentas", None, 1), compartir("cuentas", None, 99),
-      compartir("cuentas", None, vence = Some("2020-01-01T00:00:00Z")), compartir("cuentas", None, vence = Some("mañana")), pedir("jefa", "POST", "/accesos", Json.obj()),
+      compartir("cuentas", None, vence = Some("2020-01-01T00:00:00Z")), compartir("cuentas", None, vence = Some("mañana")),
+      compartir("cuentas", None, vence = Some("+10000-01-01T00:00:00Z")), compartir("cuentas", None, vence = Some("+999999999-12-31T00:00:00Z")), pedir("jefa", "POST", "/accesos", Json.obj()),
       pedir("jefa", "GET", "/accesos"), pedir("jefa", "GET", "/accesos?tipo=campana"), pedir("jefa", "GET", "/accesos?tipo=campana&recursoId=x")))
       assert(r.status == 400 && (r.json.get \ "error").asOpt[String].nonEmpty, r.texto)
     assert(compartir("evento_asistencia", Some(9999)).status == 404 && pedir("jefa", "GET", "/accesos?tipo=campana&recursoId=9999").status == 404)

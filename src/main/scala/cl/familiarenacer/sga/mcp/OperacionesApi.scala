@@ -11,8 +11,10 @@ case class OperacionApi(metodo: String, ruta: String, requisito: Requisito, desc
     case Requisito.Registro(tipo, _) => u.esAdmin || (u.esOperador && u.accesos.registros(tipo).nonEmpty)
     case otro => Autenticacion.autorizar(u, otro).isEmpty
   })
+  /** No se pudieron leer los accesos de la persona: no se sabe si puede. */
+  def sinComprobar(usuario: Option[UsuarioSesion]): Boolean = requisito.dependeDeAccesos && usuario.exists(!_.accesos.disponibles)
   private def permiso: String = requisito match {
-    case Requisito.Publico | Requisito.Operador => "miembro"
+    case Requisito.Publico | Requisito.Operador | Requisito.Compartidos => "miembro"
     case Requisito.Admin => "administrador"
     case Requisito.Seccion(s) => s"administrador o sección $s compartida"
     case Requisito.Registro(tipo, _) => s"administrador o ${if (tipo == TipoAcceso.Evento) "evento compartido" else "campaña compartida"}"
@@ -22,7 +24,7 @@ case class OperacionApi(metodo: String, ruta: String, requisito: Requisito, desc
   def json(usuario: Option[UsuarioSesion]): JsObject = Json.obj(
     "metodo" -> metodo, "ruta" -> ruta,
     "permiso" -> permiso,
-    "permitida" -> permitida(usuario), "descripcion" -> descripcion
+    "permitida" -> (if (sinComprobar(usuario)) JsNull else JsBoolean(permitida(usuario))), "descripcion" -> descripcion
   ) ++ ejemplo.fold(Json.obj())(e => Json.obj("ejemplo" -> e))
 }
 
@@ -81,7 +83,7 @@ object OperacionesApi {
     "GET /api/entidades" -> d("Busca personas e instituciones. Query: q (nombre, RUT o comuna, sin distinguir acentos) y tipo (PersonaNatural o Institucion). Úsala para obtener IDs."),
     "GET /api/entidades/existe-rut" -> d("¿Ya existe ese RUT? Query: rut."),
     "POST /api/entidades/actualizar" -> d("Actualiza una persona (formato antiguo). Prefiere PUT /api/personas/:id."),
-    "GET /api/personas" -> d("Lista todas las personas con su ficha (sin la sección Entidades, solo nombre y RUT). Es grande: usa buscar, campos y limite."),
+    "GET /api/personas" -> d("Lista todas las personas con su ficha (sin la sección Entidades, solo nombre y RUT, más correo y foto en la propia). Es grande: usa buscar, campos y limite."),
     "GET /api/personas/:id" -> d("Ficha completa de una persona, con sus etiquetas."),
     "POST /api/personas" -> d("Registra una persona con ficha completa. Solo nombres es obligatorio. Admite foto (archivo en el campo foto, máx. 5 MB).", persona),
     "POST /api/personas/rapida" -> d("Alta mínima de una persona (miembros y administradores): nombres, apellidos y teléfono.",

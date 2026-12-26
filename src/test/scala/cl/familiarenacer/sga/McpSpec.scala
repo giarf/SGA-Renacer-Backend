@@ -134,6 +134,9 @@ class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
     }
     val busqueda = como(soloInvierno, "buscar_en_campanas", Json.obj("texto" -> "carolina"))._2
     assert(busqueda.contains("Invierno") && !busqueda.contains("Navidad"))
+    for ((h, args) <- Seq("listar_campanas" -> Json.obj(), "ver_campana" -> Json.obj("id" -> 2), "resumen_campana" -> Json.obj("id" -> 2),
+      "buscar_en_campanas" -> Json.obj("texto" -> "carolina")))
+      assert(como(AccesosUsuario.noDisponibles, h, args) == (true, s"503: ${AccesosUsuario.mensajeNoDisponibles}"), h)
     assert((Json.parse(como(AccesosUsuario(), "listar_campanas", Json.obj())._2) \ "total").as[Int] == 0)
     assert((Json.parse(como(AccesosUsuario(), "buscar_en_campanas", Json.obj("texto" -> "carolina"))._2) \ "personasEncontradas").as[Int] == 0)
   }

@@ -1036,11 +1036,11 @@ Un administrador puede dar a un miembro acceso a un evento, a una campaña o a u
 | `POST` | `/api/accesos` | Admin | `{ tipo, recursoId, usuarioId, venceEn }`. `201` si es nuevo; `200` si ya existía y cambia `venceEn` |
 | `DELETE` | `/api/accesos/:id` | Admin | Saca el acceso |
 
-`tipo`: `evento_asistencia` y `campana` (requieren `recursoId`); `entidades`, `familias`, `catalogo` y `cuentas` (`recursoId` null). `venceEn`: fecha futura ISO-8601, o null para que dure hasta que un admin lo saque.
+`tipo`: `evento_asistencia` y `campana` (requieren `recursoId`); `entidades`, `familias`, `catalogo` y `cuentas` (`recursoId` null). `venceEn`: fecha futura ISO-8601 (hasta el año 9999), o null para que dure hasta que un admin lo saque.
 
-- El permiso se liga al `sub` de Authentik y se consulta en la base en cada petición, sin caché: sacarlo o vencer corta el acceso en la siguiente. Si la consulta falla, se deniega.
+- El permiso se liga al `sub` de Authentik y se consulta en la base en cada petición, sin caché: sacarlo o vencer corta el acceso en la siguiente. Si la consulta falla no se concede nada: lo que depende de un acceso (incluidos los listados de eventos y campañas y `GET /mios`) responde `503`, y la operación diaria sigue con los datos mínimos.
 - Los listados de eventos y campañas traen solo lo compartido con quien consulta.
-- Sin la sección, los listados que usan los formularios traen datos mínimos: `GET /api/personas` solo identificación (y el correo en la ficha cuyo correo es el del token); `GET /api/entidades` no busca en ocupación ni anotaciones; `GET /api/cuentas` deja `saldoActual` en null; el catálogo omite `valorTotalStock`, `origenDatos` y `precioReferenciaFecha`.
+- Sin la sección, los listados que usan los formularios traen datos mínimos: `GET /api/personas` solo identificación (más correo y `fotoUrl` en la ficha cuyo correo es el del token); `GET /api/entidades` no busca en ocupación ni anotaciones; `GET /api/cuentas` deja `saldoActual` en null; el catálogo omite `valorTotalStock`, `origenDatos` y `precioReferenciaFecha`.
 - Compartir, cambiar el vencimiento y sacar quedan en `auditoria` (`objetivo_tipo` = `acceso_compartido`) con el administrador real.
 - Tabla `acceso_compartido` (`accesos.sql`, se crea al arrancar). Al borrar un evento o una campaña se borran sus accesos.
 - Con `AUTH_MODE` `log` u `off` y sin usuario identificado, los datos no se filtran, pero administrar accesos exige un administrador identificado.

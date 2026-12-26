@@ -21,11 +21,11 @@ class FiltroAutenticacion(accesosDe: String => AccesosUsuario = _ => AccesosUsua
   private def rutaDespachada(uri: String): String =
     uri.split('/').filter(_.nonEmpty).map(URLDecoder.decode(_, "UTF-8").replace("/", "%2F")).mkString("/", "/", "")
 
-  /** Se consulta en cada petición. Si falla, la persona queda sin nada compartido y se deniega lo que lo exija. */
+  /** Se consulta en cada petición. Si falla no se concede nada, y lo que dependa de los accesos responde 503. */
   private def conAccesos(u: UsuarioSesion): UsuarioSesion =
     if (u.esAdmin || !u.esOperador) u
     else try u.copy(accesos = accesosDe(u.sub)) catch {
-      case NonFatal(e) => println(s"[auth] no se pudieron leer los accesos compartidos: ${e.getMessage}"); u
+      case NonFatal(e) => println(s"[auth] no se pudieron leer los accesos compartidos: ${e.getMessage}"); u.copy(accesos = AccesosUsuario.noDisponibles)
     }
 
   def wrapFunction(ctx: Request, delegate: Delegate): Result[Response.Raw] = {
@@ -44,7 +44,8 @@ class FiltroAutenticacion(accesosDe: String => AccesosUsuario = _ => AccesosUsua
       val header = Option(ctx.exchange.getRequestHeaders.getFirst("Authorization"))
       val resultado: Either[(Int, String), UsuarioSesion] =
         validar(header).map(conAccesos).left.map(401 -> _).flatMap { usuario =>
-          Autenticacion.autorizar(usuario, requisito).map(403 -> _).toLeft(usuario)
+          if (requisito.dependeDeAccesos && !usuario.accesos.disponibles) Left(503 -> AccesosUsuario.mensajeNoDisponibles)
+          else Autenticacion.autorizar(usuario, requisito).map(403 -> _).toLeft(usuario)
         }
 
       resultado match {

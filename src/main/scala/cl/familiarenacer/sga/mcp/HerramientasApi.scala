@@ -1,6 +1,7 @@
 package cl.familiarenacer.sga.mcp
 
 import cl.familiarenacer.sga.auth.{Autenticacion, UsuarioSesion}
+import cl.familiarenacer.sga.modelos.AccesosUsuario
 import play.api.libs.json._
 
 import java.util.Base64
@@ -65,7 +66,8 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
   private def quienSoy(usuario: Option[UsuarioSesion]): JsValue = usuario match {
     case Some(u) => Json.obj("nombre" -> u.nombre, "usuario" -> u.username, "correo" -> u.email,
       "rol" -> (if (u.esAdmin) "administrador" else if (u.esOperador) "miembro" else "sin acceso"), "grupos" -> u.grupos.toList.sorted) ++
-      (if (u.esAdmin) Json.obj("compartido" -> "todo") else Json.obj("compartido" -> u.accesos.json))
+      (if (u.esAdmin) Json.obj("compartido" -> "todo") else if (u.accesos.disponibles) Json.obj("compartido" -> u.accesos.json)
+      else Json.obj("compartido" -> JsNull, "aviso" -> AccesosUsuario.mensajeNoDisponibles))
     case None => Json.obj("rol" -> (if (Autenticacion.modo == "enforce") "desconocido" else s"sin autenticación (AUTH_MODE=${Autenticacion.modo})"))
   }
 
@@ -80,14 +82,15 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
     val filtradas = catalogo
       .filter(o => area.forall(ar => normalizar(o.area) == ar))
       .filter(o => metodo.forall(_ == o.metodo))
-      .filter(o => !soloPermitidas || o.permitida(usuario))
+      .filter(o => !soloPermitidas || o.permitida(usuario) || o.sinComprobar(usuario))
       .filter(o => palabras.forall(p => normalizar(s"${o.metodo} ${o.ruta} ${o.descripcion}").contains(p)))
     val conEjemplos = (a \ "detalle").asOpt[Boolean].getOrElse(false) || filtradas.size <= 20
     Json.obj(
       "total" -> filtradas.size,
       "areas" -> catalogo.map(_.area).distinct,
       "operaciones" -> filtradas.map { o => val j = o.json(usuario); if (conEjemplos) j else j - "ejemplo" }
-    ) ++ (if (conEjemplos) Json.obj() else Json.obj("nota" -> "Filtra por texto o área (o usa detalle: true) para ver los cuerpos de ejemplo."))
+    ) ++ (if (conEjemplos) Json.obj() else Json.obj("nota" -> "Filtra por texto o área (o usa detalle: true) para ver los cuerpos de ejemplo.")) ++
+      (if (filtradas.exists(_.sinComprobar(usuario))) Json.obj("aviso" -> s"${AccesosUsuario.mensajeNoDisponibles} Las operaciones con permitida null están sin comprobar.") else Json.obj())
   }
 
   // ===== consultar_api =====
@@ -133,6 +136,8 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
       catalogo.exists(_.coincide("GET", ruta))
     val (cuerpoFinal, anterior) = if (!fusionar) (cuerpo, None) else {
       val actual = cliente.enviar(PeticionApi("GET", ruta, autorizacion = ctx.autorizacion))
+      // Un fallo temporal al leer no debe terminar en un PUT con solo los campos enviados.
+      if (actual.status >= 500) exigirOk(actual)
       (actual.json, cuerpo) match {
         case (Some(previo: JsObject), Some(cambios: JsObject)) if actual.status == 200 => (Some(previo.deepMerge(cambios)), Some(previo))
         case _ => (cuerpo, None)
@@ -153,8 +158,11 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
   private def operacion(metodo: String, ruta: String, usuario: Option[UsuarioSesion]): OperacionApi = {
     val candidatas = catalogo.filter(o => OperacionesApi.calza(o.ruta, ruta))
     // El permiso se calcula con la ruta concreta, igual que el filtro de autenticación.
-    val rechazo = usuario.flatMap(u => Autenticacion.autorizar(u, Autenticacion.requisito(metodo, ruta)))
+    val requisito = Autenticacion.requisito(metodo, ruta)
+    val rechazo = usuario.flatMap(u => Autenticacion.autorizar(u, requisito))
     candidatas.find(_.metodo == metodo) match {
+      case Some(_) if requisito.dependeDeAccesos && usuario.exists(!_.accesos.disponibles) =>
+        throw ErrorHerramienta(s"503: ${AccesosUsuario.mensajeNoDisponibles}")
       case Some(o) if rechazo.isEmpty => o
       case Some(_) => throw ErrorHerramienta(s"403: tu cuenta no tiene permiso para $metodo $ruta. ${rechazo.getOrElse("")}")
       case None if candidatas.nonEmpty =>

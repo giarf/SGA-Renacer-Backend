@@ -58,7 +58,10 @@ class HerramientasCampanas(repo: CampanaRepository) {
   )
 
   // El repositorio no pasa por la API, así que el permiso de quien llama se revisa aquí.
-  private def permitida(ctx: ContextoMcp, id: Int): Boolean = ctx.usuario.forall(_.tieneRegistro(TipoAcceso.Campana, id))
+  private def permitida(ctx: ContextoMcp, id: Int): Boolean = ctx.usuario.forall { u =>
+    if (!u.accesos.disponibles) throw ErrorHerramienta(s"503: ${AccesosUsuario.mensajeNoDisponibles}")
+    u.tieneRegistro(TipoAcceso.Campana, id)
+  }
   private def visibles(ctx: ContextoMcp): List[Campana] = repo.listar().filter(c => permitida(ctx, c.id))
   private def detalle(args: JsObject, ctx: ContextoMcp): DetalleCampana = {
     val id = entero(args, "id").getOrElse(throw ErrorHerramienta("Indica el id de la campaña."))

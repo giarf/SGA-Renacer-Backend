@@ -104,6 +104,29 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert((ok("quien_soy", Json.obj(), admin) \ "rol").as[String] == "administrador")
   }
 
+  test("si no se pudieron leer los accesos informa un error temporal, no falta de permiso") {
+    val u = miembro.copy(accesos = AccesosUsuario.noDisponibles)
+    val yo = ok("quien_soy", Json.obj(), u)
+    assert((yo \ "rol").as[String] == "miembro" && (yo \ "compartido").get == JsNull && (yo \ "aviso").as[String].nonEmpty)
+    val lista = ok("listar_operaciones", Json.obj("solo_permitidas" -> true), u)
+    val permitidas = (lista \ "operaciones").as[List[JsObject]].map(o => s"${(o \ "metodo").as[String]} ${(o \ "ruta").as[String]}" -> (o \ "permitida").get).toMap
+    assert(permitidas("GET /api/entidades") == JsTrue && permitidas("GET /api/personas/:id") == JsNull && !permitidas.contains("POST /api/campanas"))
+    assert((lista \ "aviso").as[String].nonEmpty)
+    for (r <- Seq(llamar("consultar_api", Json.obj("ruta" -> "/api/personas/7"), u), llamar("modificar_api", Json.obj("metodo" -> "DELETE", "ruta" -> "/api/personas/7"), u)))
+      assert(r == (true, s"503: ${AccesosUsuario.mensajeNoDisponibles}"))
+    ok("consultar_api", Json.obj("ruta" -> "/api/entidades"), u)
+  }
+
+  test("si la lectura previa falla por un momento, el PUT no se envía incompleto") {
+    val metodos = mutable.Buffer.empty[String]
+    val cliente = new ClienteApi {
+      def enviar(p: PeticionApi) = { metodos += p.metodo; RespuestaApi(503, "application/json", """{"error":"temporal"}""".getBytes(UTF_8)) }
+    }
+    val r = new ServidorMcp(new HerramientasApi(() => OperacionesApi.desde(Seq(rutas)), cliente).herramientas)
+      .llamar("modificar_api", Json.obj("metodo" -> "PUT", "ruta" -> "/api/personas/7", "cuerpo" -> Json.obj("telefono" -> "1")), ctx(admin)).get
+    assert((r \ "isError").as[Boolean] && metodos == Seq("GET"))
+  }
+
   test("consultar_api reenvía query, filtra sin acentos, proyecta campos y pagina") {
     val todos = ok("consultar_api", Json.obj("ruta" -> "/api/entidades", "limite" -> 10, "offset" -> 100, "campos" -> Json.arr("id")))
     assert((todos \ "total").as[Int] == 120 && (todos \ "mostrando").as[Int] == 10 && (todos \ "hayMas").as[Boolean])

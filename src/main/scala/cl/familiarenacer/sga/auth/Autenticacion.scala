@@ -24,11 +24,19 @@ case class UsuarioSesion(sub: String, username: String, nombre: String, email: S
 }
 
 /** Qué exige una ruta. Un administrador cumple cualquiera; un miembro, según lo que tenga compartido. */
-sealed trait Requisito
+sealed trait Requisito {
+  /** Si no se pudieron leer los accesos de la persona, no se puede responder. */
+  def dependeDeAccesos: Boolean = this match {
+    case Requisito.Publico | Requisito.Operador | Requisito.Admin => false
+    case _ => true
+  }
+}
 object Requisito {
   case object Publico extends Requisito
   case object Operador extends Requisito
   case object Admin extends Requisito
+  /** Cualquier miembro, pero la respuesta sale de lo que tiene compartido. */
+  case object Compartidos extends Requisito
   /** Una sección completa (entidades, familias, catalogo, cuentas). */
   case class Seccion(seccion: String) extends Requisito
   /** Un evento o una campaña en particular. */
@@ -117,10 +125,10 @@ object Autenticacion {
 
   /** Vale la primera regla que calza. Una ruta de /api que no esté aquí es solo de administración. */
   private val reglas: Seq[(Set[String], scala.util.matching.Regex, Requisito)] = Seq(
-    (lectura, "^/api/accesos/mios$".r, Requisito.Operador),
+    (lectura, "^/api/(accesos/mios|asistencia/eventos|campanas)$".r, Requisito.Compartidos),
 
     // Operación diaria. Sin la sección, los listados devuelven solo los datos mínimos (ver cada handler).
-    (lectura, "^/api/(entidades|personas|cuentas|asistencia/eventos|campanas)$".r, Requisito.Operador),
+    (lectura, "^/api/(entidades|personas|cuentas)$".r, Requisito.Operador),
     (Set("POST"), "^/api/personas/rapida$".r, Requisito.Operador),
     (Set("GET", "POST"), "^/api/personas/[^/]+/huellas$".r, Requisito.Operador),
     (lectura, "^/api/huellero/estado$".r, Requisito.Operador),
@@ -168,7 +176,7 @@ object Autenticacion {
       case Requisito.Publico => None
       case Requisito.Admin => exigir(usuario.esAdmin, "Solo un administrador puede hacer esto")
       case _ if !usuario.esOperador => Some("Tu cuenta no tiene acceso al SGA")
-      case Requisito.Operador => None
+      case Requisito.Operador | Requisito.Compartidos => None
       case Requisito.Seccion(s) => exigir(usuario.tieneSeccion(s), s"No tienes acceso a esta sección ($s). Pide a un administrador que la comparta contigo.")
       case Requisito.Registro(tipo, id) => exigir(usuario.tieneRegistro(tipo, id),
         if (tipo == TipoAcceso.Evento) "No tienes acceso a este evento. Pide a un administrador que lo comparta contigo."

@@ -9,6 +9,8 @@ Las herramientas del MCP no tienen lógica de negocio propia: **llaman a la API 
 usuario** (`mcp/ClienteApi.scala`). Cada llamada pasa por el mismo filtro de autenticación, los mismos permisos
 (miembro, administrador o acceso compartido, ver `Autenticacion.requisito`) y las mismas validaciones que la web.
 Los atajos de campañas leen el repositorio directamente y revisan ellos mismos qué campañas puede ver quien llama.
+Si no se pudieron leer los accesos compartidos, las herramientas responden `503: …` (reintentar), `quien_soy` trae un `aviso` y
+`listar_operaciones` marca `permitida: null` en lo que quedó sin comprobar.
 
 El catálogo de operaciones (`mcp/OperacionesApi.scala`) se arma solo con los endpoints registrados en cask. **Un endpoint
 nuevo aparece automáticamente** en el MCP y en el Dashboard AI con su permiso correcto; opcionalmente se le agrega una

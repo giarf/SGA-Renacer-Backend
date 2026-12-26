@@ -102,7 +102,10 @@ class AutenticacionSpec extends AnyFunSuite {
     assert(Autenticacion.requisito("POST", "/api/catalogo") == Operador)
     assert(Autenticacion.requisito("POST", "/api/personas") == entidades)
     assert(Autenticacion.requisito("POST", "/api/personas/rapida") == Operador)
-    assert(Autenticacion.requisito("GET", "/api/accesos/mios") == Operador)
+    assert(Autenticacion.requisito("GET", "/api/accesos/mios") == Compartidos)
+    assert(Autenticacion.requisito("GET", "/api/asistencia/eventos") == Compartidos && Autenticacion.requisito("GET", "/api/campanas") == Compartidos)
+    assert(Seq(Compartidos, entidades, Registro("campana", 1), GrupoPersona(Set("entidades"))).forall(_.dependeDeAccesos))
+    assert(Seq(Publico, Operador, Admin).forall(!_.dependeDeAccesos))
     for ((m, r) <- Seq("GET" -> "/api/accesos", "GET" -> "/api/accesos/usuarios", "POST" -> "/api/accesos", "DELETE" -> "/api/accesos/1", "GET" -> "/api/algo-nuevo"))
       assert(Autenticacion.requisito(m, r) == Admin, s"$m $r")
   }

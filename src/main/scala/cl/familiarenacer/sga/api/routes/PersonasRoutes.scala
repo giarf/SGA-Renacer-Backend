@@ -101,13 +101,14 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
   @cask.options("/api/personas/:id/foto")
   def personaFotoOptions(id: Int) = corsOptions()
 
-  /** Sin la sección: identificación, y el correo solo en la ficha propia, para reconocer al responsable de un formulario. */
+  /** Sin la sección: identificación, y correo y foto solo en la ficha propia, para reconocer al responsable de un formulario. */
   private def identificacion(entidad: Entidad, persona: PersonaNatural): JsObject = {
     def normalizado(correo: String) = correo.trim.toLowerCase
     val propio = Autenticacion.actual.map(u => normalizado(u.email)).filter(_.nonEmpty)
     val base = Json.obj("id" -> entidad.id, "tipoEntidad" -> entidad.tipoEntidad, "nombres" -> persona.nombres,
       "apellidos" -> persona.apellidos, "rut" -> entidad.rut)
-    entidad.correo.filter(c => propio.contains(normalizado(c))).fold(base)(c => base ++ Json.obj("correo" -> c))
+    entidad.correo.filter(c => propio.contains(normalizado(c))).fold(base)(c =>
+      base ++ Json.obj("correo" -> c) ++ persona.fotoUrl.fold(Json.obj())(f => Json.obj("fotoUrl" -> f)))
   }
 
   @cask.get("/api/personas")

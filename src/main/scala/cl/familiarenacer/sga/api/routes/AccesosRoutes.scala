@@ -7,7 +7,7 @@ import cl.familiarenacer.sga.modelos.AccesosJson._
 import cl.familiarenacer.sga.repositorios.{AccesoRepository, AuditoriaRepository}
 import cl.familiarenacer.sga.usuarios.AuthentikError
 import play.api.libs.json._
-import java.time.{Instant, OffsetDateTime}
+import java.time.{Instant, OffsetDateTime, ZoneOffset}
 import scala.util.Try
 import scala.util.control.NonFatal
 
@@ -42,6 +42,7 @@ class AccesosRoutes(repo: AccesoRepository, auditoria: AuditoriaRepository, list
   private def vencimiento(texto: String): Instant = {
     val fecha = Try(OffsetDateTime.parse(texto).toInstant).getOrElse(throw AccesoError(400, "La fecha de vencimiento no es válida."))
     if (!fecha.isAfter(Instant.now())) throw AccesoError(400, "El vencimiento debe ser una fecha futura.")
+    if (fecha.atOffset(ZoneOffset.UTC).getYear > 9999) throw AccesoError(400, "El vencimiento no puede pasar del año 9999.")
     fecha
   }
 
@@ -71,7 +72,7 @@ class AccesosRoutes(repo: AccesoRepository, auditoria: AuditoriaRepository, list
   def mios() = safely {
     // Sin usuario (AUTH_MODE log u off) los datos no se filtran: equivale a ver todo.
     val esAdmin = Autenticacion.actual.forall(_.esAdmin)
-    val accesos = Autenticacion.actual.filterNot(_.esAdmin).fold(AccesosUsuario())(u => repo.vigentes(u.sub))
+    val accesos = Autenticacion.actual.filterNot(_.esAdmin).fold(AccesosUsuario())(_.accesos)
     val response = respond(Json.obj("esAdmin" -> esAdmin) ++ accesos.json)
     response.copy(headers = response.headers ++ Seq("Cache-Control" -> "no-store"))
   }
