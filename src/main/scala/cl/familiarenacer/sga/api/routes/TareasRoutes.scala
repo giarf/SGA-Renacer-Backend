@@ -38,7 +38,7 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
   private def responsable(id: Option[Int], ninguno: Option[Boolean], actor: UsuarioSesion): Option[ResponsableTarea] = id match {
     case Some(_) if ninguno.contains(true) => throw TareaError(400, "Indica un responsable o sinResponsable, no ambos.")
     case None if ninguno.contains(true) => None
-    case None => Some(ResponsableTarea(0, actor.nombre, actor.sub, actor.esAdmin, actor.email))
+    case None => Some(TareaRepository.responsable(actor))
     case Some(valor) => obtenerResponsable(valor).orElse(throw TareaError(400, "El responsable no es un miembro activo del SGA."))
   }
 
@@ -46,7 +46,11 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
     val participa = TareaRepository.participa(t, actor)
     val modificable = participa && t.estado != EstadoTarea.cerrada
     Json.obj("id" -> t.id, "descripcion" -> t.descripcion, "responsableNombre" -> t.responsableNombre, "esMia" -> t.responsableSub.contains(actor.sub),
-      "estado" -> t.estado, "vinculo" -> t.vinculo, "version" -> t.version, "creadaEn" -> t.creadaEn,
+      "estado" -> t.estado, "vinculo" -> t.vinculo, "vinculos" -> t.vinculos.map { case VinculoDetalle(v, destino) =>
+        Json.obj("tipo" -> v.tipo, "id" -> v.id, "nombre" -> destino.map(_.nombre), "ruta" -> destino.map(_.ruta), "disponible" -> destino.nonEmpty,
+          "puedeQuitar" -> (modificable && (destino.nonEmpty || actor.esAdmin)))
+      },
+      "version" -> t.version, "creadaEn" -> t.creadaEn,
       "prioridad" -> t.prioridad, "fechaLimite" -> t.fechaLimite,
       "puedeAsignar" -> modificable, "puedeEditar" -> modificable, "puedeMover" -> modificable, "puedeTemporizar" -> modificable,
       "puedeEliminar" -> actor.esAdmin,
@@ -71,6 +75,12 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
 
   @cask.options("/api/tareas/:id/destino")
   def opcionesDestino(id: Int) = corsOptions()
+
+  @cask.options("/api/tareas/:id/vinculos")
+  def opcionesAdjuntar(id: Int) = corsOptions()
+
+  @cask.options("/api/tareas/:id/vinculos/:tipo/:vinculoId")
+  def opcionesQuitar(id: Int, tipo: String, vinculoId: Int) = corsOptions()
 
   @cask.options("/api/tareas/:id/responsable")
   def opcionesAsignar(id: Int) = corsOptions()
@@ -102,21 +112,25 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
 
   @cask.get("/api/tareas")
   def listar(estado: String = "", mias: Boolean = false, q: String = "", responsable: String = "",
-             limite: Int = 50, offset: Int = 0, prioridad: String = "", orden: String = "reciente") = operar { actor =>
+             limite: Int = 50, offset: Int = 0, prioridad: String = "", orden: String = "reciente",
+             vinculoTipo: String = "", vinculoId: String = "", editables: Boolean = false) = operar { actor =>
     val estados = if (estado.isEmpty) EstadoTarea.todos else estado.split(",", -1).toSeq.distinct
     val prioridades = if (prioridad.isEmpty) PrioridadTarea.todas else prioridad.split(",", -1).toSeq.distinct
     if (!estados.forall(EstadoTarea.todos.contains) || !prioridades.forall(PrioridadTarea.todas.contains) ||
       !Set("reciente", "posicion")(orden) || limite < 1 || limite > 100 || offset < 0)
       throw TareaError(400, "Filtros inválidos.")
+    val registro = if (vinculoTipo.isEmpty && vinculoId.isEmpty) None
+      else vinculoId.toIntOption.filter(_ => vinculoTipo.nonEmpty).map(VinculoTarea(vinculoTipo, _))
+        .orElse(throw TareaError(400, "Indica vinculoTipo y vinculoId juntos."))
     respond(Json.toJson(repo.listar(actor, estados, mias, q.trim.take(150), responsable.trim.take(150), limite, offset,
-      prioridades, porPosicion = orden == "posicion")
+      prioridades, porPosicion = orden == "posicion", registro, editables)
       .map(tareaJson(_, actor))))
   }
 
   @cask.post("/api/tareas")
   def crear(request: cask.Request) = operar { actor =>
     val body = cuerpo[CrearTarea](request)
-    body.vinculo.foreach(v => DestinosTarea.exigir(v.tipo, actor))
+    body.registros.foreach(v => DestinosTarea.exigir(v.tipo, actor))
     respond(tareaJson(repo.crear(body, actor, responsable(body.responsableId, body.sinResponsable, actor)), actor), 201)
   }
 
@@ -139,6 +153,15 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
 
   @cask.get("/api/tareas/:id/destino")
   def destino(id: Int) = operar(actor => respond(Json.toJson(repo.resolver(id, actor))))
+
+  @cask.post("/api/tareas/:id/vinculos")
+  def adjuntar(id: Int, request: cask.Request) = operar { actor =>
+    respond(tareaJson(repo.adjuntar(id, cuerpo[AdjuntarRegistros](request).vinculos, actor, listarResponsables()), actor))
+  }
+
+  @cask.delete("/api/tareas/:id/vinculos/:tipo/:vinculoId")
+  def quitar(id: Int, tipo: String, vinculoId: Int) = operar(actor =>
+    respond(tareaJson(repo.quitar(id, VinculoTarea(tipo, vinculoId), actor), actor)))
 
   @cask.put("/api/tareas/:id/responsable")
   def asignar(id: Int, request: cask.Request) = operar { actor =>

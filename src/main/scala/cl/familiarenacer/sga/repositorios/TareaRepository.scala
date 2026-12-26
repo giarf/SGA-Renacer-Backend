@@ -4,10 +4,12 @@ import cl.familiarenacer.sga.auth.UsuarioSesion
 import cl.familiarenacer.sga.modelos._
 import java.sql.{Connection, ResultSet}
 import java.time.{LocalDate, OffsetDateTime}
+import play.api.libs.json.Json
 import scala.util.Using
 
 class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
   import TareaRepository._
+  import TareasJson.vinculoFormat
 
   private def connection[A](f: Connection => A): A = Using.resource(openConnection())(f)
   private def transaction[A](f: Connection => A): A = connection { c =>
@@ -28,68 +30,64 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
   private def tarea(rs: ResultSet): Tarea = Tarea(
     rs.getInt("id"), rs.getString("descripcion"), Option(rs.getString("responsable_sub")), Option(rs.getString("responsable_nombre")),
     rs.getString("creador_sub"), rs.getString("estado"),
-    Option(rs.getString("vinculo_tipo")).map(VinculoTarea(_, rs.getInt("vinculo_id"))),
     rs.getInt("version"), rs.getObject("creada_en", classOf[OffsetDateTime]).toInstant,
     rs.getString("prioridad"), Option(rs.getObject("fecha_limite", classOf[LocalDate]))
   )
 
   def listar(actor: UsuarioSesion, estados: Seq[String], mias: Boolean, texto: String, responsable: String,
-             limite: Int, offset: Int, prioridades: Seq[String] = PrioridadTarea.todas, porPosicion: Boolean = false): List[Tarea] = connection { c =>
-    val tipos = DestinosTarea.visibles(actor).map(_.clave)
-    val alcance = if (actor.esAdmin) "" else s"AND (vinculo_tipo IS DISTINCT FROM 'solicitud' OR vinculo_id IN (${DestinosTarea.solicitudesPropias}))"
+             limite: Int, offset: Int, prioridades: Seq[String] = PrioridadTarea.todas, porPosicion: Boolean = false,
+             registro: Option[VinculoTarea] = None, editables: Boolean = false): List[Tarea] = connection { c =>
+    registro.foreach(v => DestinosTarea.resolver(c, Seq(v), actor))
     val (visibles, argsVisibles) = DestinosTarea.tareasVisibles(c, actor)
-    val args = Seq(c.createArrayOf("text", tipos.toArray[AnyRef]), c.createArrayOf("text", estados.toArray[AnyRef]),
-      c.createArrayOf("text", prioridades.toArray[AnyRef]), mias, actor.sub, texto, texto, texto, responsable, responsable) ++ Option.when(!actor.esAdmin)(actor.email) ++ argsVisibles ++ Seq(limite, offset)
-    val filas = query(c, s"""SELECT * FROM tarea WHERE (vinculo_tipo IS NULL OR vinculo_tipo = ANY(?))
-      AND estado = ANY(?) AND prioridad = ANY(?) AND (NOT ? OR responsable_sub = ?)
+    val delRegistro = if (registro.isEmpty) "" else "AND id IN (SELECT tarea_id FROM tarea_vinculo WHERE tipo = ? AND registro_id = ?)"
+    val args = Seq(c.createArrayOf("text", estados.toArray[AnyRef]),
+      c.createArrayOf("text", prioridades.toArray[AnyRef]), mias, actor.sub, texto, texto, texto, responsable, responsable,
+      editables, EstadoTarea.cerrada, actor.esAdmin, actor.sub, actor.sub) ++
+      registro.toSeq.flatMap(v => Seq(v.tipo, v.id)) ++ argsVisibles ++ Seq(limite, offset)
+    val filas = query(c, s"""SELECT * FROM tarea WHERE estado = ANY(?) AND prioridad = ANY(?) AND (NOT ? OR responsable_sub = ?)
       AND (strpos(lower(descripcion), lower(?)) > 0 OR id::text = ? OR ? = '')
       AND (strpos(lower(responsable_nombre), lower(?)) > 0 OR ? = '')
-      $alcance$visibles ORDER BY ${if (porPosicion) "posicion, id DESC" else "id DESC"} LIMIT ? OFFSET ?""", args: _*)(tarea)
-    conTiempo(c, filas, actor)
+      AND (NOT ? OR (estado <> ? AND (? OR creador_sub = ? OR responsable_sub = ?)))
+      $delRegistro$visibles ORDER BY ${if (porPosicion) "posicion, id DESC" else "id DESC"} LIMIT ? OFFSET ?""", args: _*)(tarea)
+    completar(c, filas, actor)
   }
 
   private def leer(c: Connection, id: Int, actor: UsuarioSesion, bloquear: Boolean = false): Tarea = {
+    // Primero el bloqueo y después la lectura: en una sola consulta, tras esperar se usarían los vínculos de antes de la espera.
+    if (bloquear) query(c, "SELECT id FROM tarea WHERE id = ? FOR UPDATE", id)(_ => ())
     val (visibles, args) = DestinosTarea.tareasVisibles(c, actor)
-    val fila = query(c, s"SELECT * FROM tarea WHERE id = ?$visibles${if (bloquear) " FOR UPDATE" else ""}", (id +: args): _*)(tarea)
+    query(c, s"SELECT * FROM tarea WHERE id = ?$visibles", (id +: args): _*)(tarea)
       .headOption.getOrElse(throw TareaError(404, "La tarea no existe."))
-    fila.vinculo.foreach { v =>
-      val tipo = DestinosTarea.exigir(v.tipo, actor)
-      if (v.tipo == "solicitud" && !actor.esAdmin) DestinosTarea.resolver(c, tipo, v.id, actor.esAdmin, actor.email)
-    }
-    fila
   }
+
+  private def vinculosDe(c: Connection, ids: Seq[Int]): Map[Int, List[VinculoTarea]] =
+    query(c, "SELECT tarea_id, tipo, registro_id FROM tarea_vinculo WHERE tarea_id = ANY(?) ORDER BY orden",
+      c.createArrayOf("integer", ids.toArray.map(Int.box)))(rs => rs.getInt(1) -> VinculoTarea(rs.getString(2), rs.getInt(3))).groupMap(_._1)(_._2)
+
+  private def vinculosDe(c: Connection, id: Int): List[VinculoTarea] = vinculosDe(c, Seq(id)).getOrElse(id, Nil)
 
   def detalle(id: Int, actor: UsuarioSesion): (Tarea, List[EventoTarea], List[RegistroTiempo]) = connection { c =>
     val fila = leer(c, id, actor)
-    val eventos = query(c, "SELECT accion, actor_nombre, fecha FROM tarea_evento WHERE tarea_id = ? ORDER BY id", id) { rs =>
-      EventoTarea(rs.getString(1), rs.getString(2), rs.getObject(3, classOf[OffsetDateTime]).toInstant)
+    val eventos = query(c, "SELECT accion, actor_nombre, fecha, vinculos FROM tarea_evento WHERE tarea_id = ? ORDER BY id", id) { rs =>
+      EventoTarea(rs.getString(1), rs.getString(2), rs.getObject(3, classOf[OffsetDateTime]).toInstant,
+        Json.parse(rs.getString(4)).as[Seq[VinculoTarea]])
     }
     val tiempos = query(c, s"""SELECT usuario_nombre, inicio, fin, $segundos FROM tarea_tiempo
       WHERE tarea_id = ? ORDER BY inicio DESC, id DESC""", id) { rs =>
       RegistroTiempo(rs.getString(1), rs.getObject(2, classOf[OffsetDateTime]).toInstant,
         Option(rs.getObject(3, classOf[OffsetDateTime])).map(_.toInstant), rs.getLong(4))
     }
-    (conTiempo(c, List(fila), actor).head, eventos, tiempos)
+    (completar(c, fila, actor), eventos, tiempos)
   }
 
   def buscar(tipo: String, texto: String, actor: UsuarioSesion): List[DestinoTarea] =
     connection(c => DestinosTarea.buscar(c, DestinosTarea.exigir(tipo, actor), texto, actor))
 
   def resolver(id: Int, actor: UsuarioSesion): DestinoTarea = connection { c =>
-    val vinculo = leer(c, id, actor).vinculo.getOrElse(throw TareaError(404, "Esta tarea no tiene un registro vinculado."))
-    DestinosTarea.resolver(c, DestinosTarea.exigir(vinculo.tipo, actor), vinculo.id, actor.esAdmin, actor.email, accesos = actor.accesos)
+    leer(c, id, actor)
+    val vinculo = vinculosDe(c, id).headOption.getOrElse(throw TareaError(404, "Esta tarea no tiene un registro vinculado."))
+    DestinosTarea.resolver(c, Seq(vinculo), actor)(vinculo)
   }
-
-  private def verificarResponsable(c: Connection, vinculo: Option[VinculoTarea], responsable: ResponsableTarea, actor: UsuarioSesion): Unit =
-    vinculo.foreach { v =>
-      val tipo = DestinosTarea.exigir(v.tipo, actor)
-      if (tipo.requiereAdmin && !responsable.esAdmin)
-        throw TareaError(400, "El responsable debe tener acceso al módulo del registro vinculado.")
-      if (v.tipo == "solicitud" && !responsable.esAdmin) {
-        try DestinosTarea.resolver(c, tipo, v.id, responsable.esAdmin, responsable.email)
-        catch { case _: TareaError => throw TareaError(400, "El responsable no tiene acceso a esa solicitud.") }
-      }
-    }
 
   private def descripcionValida(texto: String): String = {
     val descripcion = texto.trim
@@ -103,16 +101,19 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
   def crear(body: CrearTarea, actor: UsuarioSesion, responsable: Option[ResponsableTarea]): Tarea = {
     val descripcion = descripcionValida(body.descripcion)
     val prioridad = prioridadValida(body.prioridad.getOrElse(PrioridadTarea.ninguna))
+    val registros = body.registros
+    if (registros.size > maximoRegistros) throw demasiados
     transaction { c =>
-      body.vinculo.foreach(v => DestinosTarea.resolver(c, DestinosTarea.exigir(v.tipo, actor), v.id, actor.esAdmin, actor.email, bloquear = true, accesos = actor.accesos))
-      responsable.foreach(verificarResponsable(c, body.vinculo, _, actor))
+      DestinosTarea.resolver(c, registros, actor, bloquear = true)
+      responsable.foreach(DestinosTarea.verificarResponsable(c, registros, _, actor))
       bloquearOrden(c)
       val creada = query(c, """INSERT INTO tarea(descripcion, responsable_sub, responsable_nombre, creador_sub, vinculo_tipo, vinculo_id,
         prioridad, fecha_limite, posicion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""", descripcion, responsable.map(_.sub).orNull, responsable.map(_.nombre).orNull, actor.sub,
-        body.vinculo.map(_.tipo).orNull, body.vinculo.map(v => Int.box(v.id)).orNull,
+        registros.headOption.map(_.tipo).orNull, registros.headOption.map(v => Int.box(v.id)).orNull,
         prioridad, body.fechaLimite.orNull, arriba(c, EstadoTarea.pendiente))(tarea).head
-      registrar(c, creada.id, "creada", actor)
-      creada
+      vincular(c, creada.id, registros)
+      registrar(c, creada.id, "creada", actor, registros)
+      completar(c, creada, actor)
     }
   }
 
@@ -139,7 +140,7 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
     val nuevo = responsable
     actualizar(id, version, actor) { (c, fila) =>
       autorizar(fila)
-      nuevo.foreach(verificarResponsable(c, fila.vinculo, _, actor))
+      nuevo.foreach(DestinosTarea.verificarResponsable(c, vinculosDe(c, id), _, actor))
       if (fila.responsableSub == nuevo.map(_.sub)) fila
       else {
         val actualizada = query(c, """UPDATE tarea SET responsable_sub = ?, responsable_nombre = ?, version = version + 1
@@ -150,6 +151,70 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
       }
     }
   }
+
+  /** No sube la versión: el bloqueo de la fila basta, y así no choca con quien esté editando la tarea. */
+  def adjuntar(id: Int, pedidos: Seq[VinculoTarea], actor: UsuarioSesion, directorio: => Seq[ResponsableTarea]): Tarea = {
+    if (pedidos.isEmpty) throw TareaError(400, "Indica al menos un registro.")
+    if (pedidos.size > maximoRegistros) throw demasiados
+    // None: falta el directorio para validar al responsable. Se consulta sin nada bloqueado y se revisa todo otra vez;
+    // como trae a todos los miembros, sirve aunque entremedio cambie el responsable.
+    def intentar(miembros: Option[Seq[ResponsableTarea]]): Option[Tarea] = transaction { c =>
+      val fila = leerModificable(c, id, actor)
+      val actuales = vinculosDe(c, id)
+      val nuevos = pedidos.distinct.filterNot(actuales.contains)
+      val todos = actuales ++ nuevos
+      if (nuevos.isEmpty) Some(completar(c, fila, actor))
+      else {
+        if (todos.size > maximoRegistros) throw demasiados
+        DestinosTarea.resolver(c, nuevos, actor, bloquear = true)
+        val ajeno = fila.responsableSub.filter(sub => sub != actor.sub && todos.exists(DestinosTarea.dependeDelResponsable))
+        if (ajeno.nonEmpty && miembros.isEmpty) None
+        else {
+          val responsable = if (fila.responsableSub.contains(actor.sub)) Some(TareaRepository.responsable(actor))
+            else ajeno.map(sub => miembros.toSeq.flatten.find(_.sub == sub)
+              .getOrElse(throw TareaError(400, "El responsable ya no es un miembro activo del SGA. Reasigna la tarea antes de adjuntar.")))
+          responsable.foreach(DestinosTarea.verificarResponsable(c, todos, _, actor))
+          vincular(c, id, nuevos)
+          repetirPrimero(c, id)
+          registrar(c, id, "registros_adjuntados", actor, nuevos)
+          Some(completar(c, fila, actor))
+        }
+      }
+    }
+    intentar(None).orElse(intentar(Some(directorio))).get
+  }
+
+  def quitar(id: Int, vinculo: VinculoTarea, actor: UsuarioSesion): Tarea = transaction { c =>
+    val fila = leerModificable(c, id, actor)
+    if (!vinculosDe(c, id).contains(vinculo)) throw TareaError(404, "La tarea no tiene ese registro.")
+    // Quitarlo puede abrir la tarea a más personas. El mismo error si el registro ya no existe.
+    if (!actor.esAdmin && !DestinosTarea.accesibles(c, Seq(vinculo), actor).contains(vinculo)) {
+      if (!actor.accesos.disponibles) DestinosTarea.exigir(vinculo.tipo, actor)
+      throw TareaError(403, "Solo puede quitar este registro quien tiene acceso a él, o un administrador.")
+    }
+    ejecutar(c, "DELETE FROM tarea_vinculo WHERE tarea_id = ? AND tipo = ? AND registro_id = ?", id, vinculo.tipo, vinculo.id)
+    repetirPrimero(c, id)
+    registrar(c, id, "registros_quitados", actor, Seq(vinculo))
+    completar(c, fila, actor)
+  }
+
+  private def leerModificable(c: Connection, id: Int, actor: UsuarioSesion): Tarea = {
+    val fila = leer(c, id, actor, bloquear = true)
+    if (!participa(fila, actor)) throw TareaError(403, "Solo el responsable, quien creó la tarea o un administrador puede cambiar sus registros.")
+    if (fila.estado == EstadoTarea.cerrada) throw TareaError(409, "La tarea ya fue cerrada. Actualiza la lista.")
+    fila
+  }
+
+  private def vincular(c: Connection, id: Int, vinculos: Seq[VinculoTarea]): Unit =
+    // Al crear, el trigger de `tarea` ya agregó el primero.
+    ejecutar(c, """INSERT INTO tarea_vinculo(tarea_id, tipo, registro_id) SELECT ?, v.tipo, v.id
+      FROM unnest(?::text[], ?::integer[]) WITH ORDINALITY AS v(tipo, id, n) ORDER BY v.n ON CONFLICT DO NOTHING""",
+      id, c.createArrayOf("text", vinculos.map(_.tipo).toArray[AnyRef]), c.createArrayOf("integer", vinculos.map(_.id).toArray.map(Int.box)))
+
+  /** Las columnas de `tarea` siguen al primer vínculo: las usa un backend anterior y la copia de tareas.sql. */
+  private def repetirPrimero(c: Connection, id: Int): Unit =
+    ejecutar(c, """UPDATE tarea SET (vinculo_tipo, vinculo_id) =
+      (SELECT v.tipo, v.registro_id FROM tarea_vinculo v WHERE v.tarea_id = tarea.id ORDER BY v.orden LIMIT 1) WHERE id = ?""", id)
 
   def cambiarEstado(id: Int, body: CambiarEstadoTarea, actor: UsuarioSesion): Tarea =
     actualizar(id, body.version, actor, ordena = true)((c, fila) => cambiar(c, fila, body.estado, None, actor))
@@ -216,26 +281,32 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
       detener(c, "usuario_sub = ?", actor.sub)
       ejecutar(c, "INSERT INTO tarea_tiempo(tarea_id, usuario_sub, usuario_nombre) VALUES (?, ?, ?)", id, actor.sub, actor.nombre)
     }
-    conTiempo(c, List(fila), actor).head
+    completar(c, fila, actor)
   }
 
   def detenerTemporizador(id: Int, actor: UsuarioSesion): Tarea = transaction { c =>
     val fila = leer(c, id, actor)
     detener(c, "tarea_id = ? AND usuario_sub = ?", id, actor.sub)
-    conTiempo(c, List(fila), actor).head
+    completar(c, fila, actor)
   }
 
   /** Va después de bloquear las filas de `tarea`; en el orden inverso podría haber interbloqueos. */
   private def detener(c: Connection, condicion: String, args: Any*): Unit =
     ejecutar(c, s"UPDATE tarea_tiempo SET fin = GREATEST(inicio, clock_timestamp()) WHERE fin IS NULL AND $condicion", args: _*)
 
-  private def conTiempo(c: Connection, filas: List[Tarea], actor: UsuarioSesion): List[Tarea] = {
+  private def completar(c: Connection, fila: Tarea, actor: UsuarioSesion): Tarea = completar(c, List(fila), actor).head
+
+  /** Agrega tiempos y registros, con una cantidad de consultas que no depende de cuántas tareas sean. */
+  private def completar(c: Connection, filas: List[Tarea], actor: UsuarioSesion): List[Tarea] = {
     val tiempos = query(c, s"""SELECT tarea_id, sum($segundos)::bigint, count(*) FILTER (WHERE fin IS NULL),
       bool_or(fin IS NULL AND usuario_sub = ?) FROM tarea_tiempo WHERE tarea_id = ANY(?) GROUP BY tarea_id""",
       actor.sub, c.createArrayOf("integer", filas.map(f => Int.box(f.id)).toArray)) { rs =>
       rs.getInt(1) -> TiempoTarea(rs.getLong(2), rs.getInt(3), rs.getBoolean(4))
     }.toMap
-    filas.map(f => f.copy(tiempo = tiempos.getOrElse(f.id, TiempoTarea())))
+    val vinculos = vinculosDe(c, filas.map(_.id))
+    val destinos = DestinosTarea.accesibles(c, vinculos.values.flatten.toSeq, actor)
+    filas.map(f => f.copy(tiempo = tiempos.getOrElse(f.id, TiempoTarea()),
+      vinculos = vinculos.getOrElse(f.id, Nil).map(v => VinculoDetalle(v, destinos.get(v)))))
   }
 
   private def vigente(fila: Tarea, version: Int): Tarea =
@@ -246,28 +317,27 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
   private def actualizar(id: Int, version: Int, actor: UsuarioSesion, ordena: Boolean = false)(f: (Connection, Tarea) => Tarea): Tarea =
     transaction { c =>
       if (ordena) bloquearOrden(c)
-      conTiempo(c, List(f(c, vigente(leer(c, id, actor, bloquear = true), version))), actor).head
+      completar(c, f(c, vigente(leer(c, id, actor, bloquear = true), version)), actor)
     }
 
   /** Un solo cambio de orden a la vez. Se toma siempre antes de bloquear filas de `tarea`. */
   private def bloquearOrden(c: Connection): Unit =
     query(c, "SELECT pg_advisory_xact_lock(?, 0)", bloqueoOrden)(_ => ())
 
-  private def registrar(c: Connection, id: Int, accion: String, actor: UsuarioSesion): Unit =
-    Using.resource(c.prepareStatement("INSERT INTO tarea_evento(tarea_id, accion, actor_sub, actor_nombre) VALUES (?, ?, ?, ?)")) { ps =>
-      ps.setInt(1, id)
-      ps.setString(2, accion)
-      ps.setString(3, actor.sub)
-      ps.setString(4, actor.nombre)
-      ps.executeUpdate()
-      ()
-    }
+  private def registrar(c: Connection, id: Int, accion: String, actor: UsuarioSesion, vinculos: Seq[VinculoTarea] = Nil): Unit =
+    ejecutar(c, "INSERT INTO tarea_evento(tarea_id, accion, actor_sub, actor_nombre, vinculos) VALUES (?, ?, ?, ?, ?::jsonb)",
+      id, accion, actor.sub, actor.nombre, Json.toJson(vinculos).toString)
 }
 
 object TareaRepository {
   /** El responsable puede lo mismo que quien creó la tarea. */
   def participa(tarea: Tarea, actor: UsuarioSesion): Boolean =
     actor.esAdmin || tarea.creadorSub == actor.sub || tarea.responsableSub.contains(actor.sub)
+
+  def responsable(actor: UsuarioSesion): ResponsableTarea = ResponsableTarea(0, actor.nombre, actor.sub, actor.esAdmin, actor.email)
+
+  val maximoRegistros = 200
+  private def demasiados = TareaError(400, s"Una tarea puede tener hasta $maximoRegistros registros.")
 
   private case class Ancla(id: Int, antes: Boolean)
 

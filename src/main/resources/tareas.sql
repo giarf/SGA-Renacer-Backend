@@ -25,6 +25,29 @@ CREATE INDEX IF NOT EXISTS tarea_estado_id_idx ON tarea(estado, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_responsable_estado_idx ON tarea(responsable_sub, estado, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_vinculo_idx ON tarea(vinculo_tipo, vinculo_id);
 
+-- Registros de cada tarea. `tarea.vinculo_tipo` y `vinculo_id` repiten siempre el primero (menor `orden`), para un backend anterior.
+CREATE TABLE IF NOT EXISTS tarea_vinculo (
+  orden BIGSERIAL PRIMARY KEY,
+  tarea_id INTEGER NOT NULL REFERENCES tarea(id) ON DELETE CASCADE,
+  tipo TEXT NOT NULL,
+  registro_id INTEGER NOT NULL CHECK (registro_id > 0),
+  UNIQUE (tarea_id, tipo, registro_id)
+);
+CREATE INDEX IF NOT EXISTS tarea_vinculo_registro_idx ON tarea_vinculo(tipo, registro_id);
+-- Un backend anterior solo llena las columnas de `tarea`: el trigger agrega la fila en la misma transacción.
+CREATE OR REPLACE FUNCTION tarea_copiar_vinculo() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO tarea_vinculo(tarea_id, tipo, registro_id) VALUES (NEW.id, NEW.vinculo_tipo, NEW.vinculo_id);
+  RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS tarea_copiar_vinculo ON tarea;
+CREATE TRIGGER tarea_copiar_vinculo AFTER INSERT ON tarea
+  FOR EACH ROW WHEN (NEW.vinculo_tipo IS NOT NULL) EXECUTE FUNCTION tarea_copiar_vinculo();
+-- No revive los quitados: al quitar el primero, las columnas pasan al siguiente o a NULL. Con `tarea` bloqueada nadie cambia vínculos entremedio.
+INSERT INTO tarea_vinculo(tarea_id, tipo, registro_id)
+  SELECT id, vinculo_tipo, vinculo_id FROM tarea WHERE vinculo_tipo IS NOT NULL ORDER BY id
+  ON CONFLICT DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS tarea_evento (
   id BIGSERIAL PRIMARY KEY,
   tarea_id INTEGER NOT NULL REFERENCES tarea(id),
@@ -33,6 +56,7 @@ CREATE TABLE IF NOT EXISTS tarea_evento (
   actor_nombre TEXT NOT NULL,
   fecha TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE tarea_evento ADD COLUMN IF NOT EXISTS vinculos JSONB NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS tarea_evento_tarea_idx ON tarea_evento(tarea_id, id);
 
 CREATE TABLE IF NOT EXISTS tarea_tiempo (

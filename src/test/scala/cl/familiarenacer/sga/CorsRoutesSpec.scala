@@ -58,6 +58,7 @@ class CorsRoutesSpec extends AnyFunSuite with BeforeAndAfterAll {
       "/api/egresos/1/anular" -> "POST", "/api/personas/test" -> "GET",
       "/api/catalogo/buscar" -> "GET", "/api/catalogo/utilitarios" -> "GET", "/api/catalogo/utilitarios/categorias" -> "GET",
       "/api/tareas/1" -> "PUT", "/api/tareas/1" -> "DELETE", "/api/tareas/1/mover" -> "PUT",
+      "/api/tareas/1/vinculos" -> "POST", "/api/tareas/1/vinculos/campana/1" -> "DELETE",
       "/api/tareas/1/temporizador/iniciar" -> "POST", "/api/tareas/1/temporizador/detener" -> "POST",
       "/api/beneficiarios" -> "GET", "/api/colaboradores" -> "GET", "/api/trabajadores" -> "GET", "/api/directivos" -> "GET"
     ).foreach { case (path, method) => verify(preflight(path, method), method) }
@@ -79,6 +80,7 @@ class CorsRoutesSpec extends AnyFunSuite with BeforeAndAfterAll {
     val permitidas = app.allRoutes.flatMap(_.caskMetadata.value).flatMap(m => m.endpoint.methods.map(_.toUpperCase -> m.endpoint.path))
       .filter { case (metodo, ruta) => metodo != "OPTIONS" && Autenticacion.autorizar(miembro, Autenticacion.requisito(metodo, ruta.replaceAll(":[^/]+", "1"))).isEmpty }
       .map { case (metodo, ruta) => s"$metodo $ruta" }.toSet
+    assert(permitidas.filter(_.startsWith("DELETE")) == Set("DELETE /api/tareas/:id/vinculos/:tipo/:vinculoId"))
     assert(permitidas.filterNot(_.matches("\\w+ /api/(ingresos|egresos|solicitudes|tareas)(/.*)?")) == Set(
       "GET /api/accesos/mios", "GET /api/asistencia/eventos", "GET /api/campanas", "GET /api/entidades", "GET /api/personas", "GET /api/cuentas",
       "POST /api/personas/rapida", "GET /api/personas/:id/foto", "GET /api/personas/:id/huellas", "POST /api/personas/:id/huellas", "GET /api/huellero/estado",

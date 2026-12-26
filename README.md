@@ -1042,7 +1042,7 @@ Un administrador puede dar a un miembro acceso a un evento, a una campaña o a u
 - Los listados de eventos y campañas traen solo lo compartido con quien consulta.
 - Sin la sección, los listados que usan los formularios traen datos mínimos: `GET /api/personas` solo identificación (más correo y `fotoUrl` en la ficha cuyo correo es el del token); `GET /api/entidades` no busca en ocupación ni anotaciones; `GET /api/cuentas` deja `saldoActual` en null; el catálogo omite `valorTotalStock`, `origenDatos` y `precioReferenciaFecha`.
 - Compartir una campaña o la sección Familias permite llegar a datos de contacto y de ficha de las personas que se agreguen ahí.
-- Tareas ligadas a un evento, una campaña o sus registros: un miembro las ve si tiene compartido el evento o la campaña, si las creó o si es su responsable. Ser responsable no da acceso al registro: abrirlo sin tenerlo compartido responde `403`. Para buscar un registro o crear una tarea vinculada a él sí hay que tenerlo compartido. Si no se pueden leer los accesos, se ven solo las propias, y buscar, vincular o abrir el registro responde `503`.
+- Las tareas con registros vinculados se ven según el acceso a esos registros: ver «Quién ve una tarea» más abajo.
 - Compartir, cambiar el vencimiento y sacar quedan en `auditoria` (`objetivo_tipo` = `acceso_compartido`) con el administrador real.
 - Tabla `acceso_compartido` (`accesos.sql`, se crea al arrancar). Al borrar un evento o una campaña se borran sus accesos.
 - Con `AUTH_MODE` `log` u `off` y sin usuario identificado, los datos no se filtran, pero administrar accesos exige un administrador identificado.
@@ -1053,23 +1053,36 @@ Pruebas: `AccesosIntegrationSpec`, con una base desechable en `ACCESOS_TEST_JDBC
 
 | Método | Endpoint | Descripción |
 |--------|----------|-------------|
-| `GET` | `/api/tareas` | Lista. Query: `estado` y `prioridad` (varios separados por coma), `orden` (`reciente` o `posicion`), `mias`, `q`, `responsable`, `limite`, `offset` |
-| `POST` | `/api/tareas` | `{ descripcion, responsableId, sinResponsable?, vinculo, prioridad?, fechaLimite? }` |
+| `GET` | `/api/tareas` | Lista. Query: `estado` y `prioridad` (varios separados por coma), `orden` (`reciente` o `posicion`), `mias`, `q`, `responsable`, `vinculoTipo` + `vinculoId` (tareas de un registro; juntos o ninguno), `editables` (abiertas que puedes editar), `limite`, `offset` |
+| `POST` | `/api/tareas` | `{ descripcion, responsableId, sinResponsable?, vinculos?: [{ tipo, id }], prioridad?, fechaLimite? }`. También acepta `vinculo` (uno); se unen sin duplicados |
 | `GET` | `/api/tareas/:id` | Detalle con `historial` y `tiempos` |
 | `PUT` | `/api/tareas/:id` | `{ descripcion, prioridad, fechaLimite, version }`; reemplaza los tres campos |
 | `DELETE` | `/api/tareas/:id` | Elimina la tarea con su historial y tiempos. Solo un admin |
+| `POST` | `/api/tareas/:id/vinculos` | `{ vinculos: [{ tipo, id }] }`, de 1 a 200: adjunta todos o ninguno e ignora los que ya tenía |
+| `DELETE` | `/api/tareas/:id/vinculos/:tipo/:vinculoId` | Quita un registro de la tarea |
 | `PUT` | `/api/tareas/:id/responsable` | `{ responsableId, sinResponsable?, version }` |
 | `PUT` | `/api/tareas/:id/estado` | `{ estado, version }`; queda arriba de la columna |
 | `PUT` | `/api/tareas/:id/mover` | `{ estado, version, antesDe, despuesDe }`; como máximo una referencia, y sin ninguna queda arriba |
 | `POST` | `/api/tareas/:id/temporizador/iniciar` y `/detener` | Temporizador propio, sin cuerpo |
-| `GET` | `/api/tareas/:id/destino`, `/tipos`, `/destinos`, `/responsables` | Registro vinculado y datos para los formularios |
+| `GET` | `/api/tareas/:id/destino`, `/tipos`, `/destinos`, `/responsables` | Primer registro vinculado y datos para los formularios |
 
 - Estados: `pendiente` (se muestra como «Por hacer»), `en_curso`, `lista_para_verificar` y `cerrada`. Prioridades: `sin_prioridad`, `baja`, `media`, `alta` y `urgente`. `fechaLimite`: `AAAA-MM-DD` o null.
 - Editar, reasignar, mover, cerrar y medir el tiempo lo pueden hacer el responsable, quien creó la tarea y los administradores. Cualquier miembro puede crear tareas y asignarlas a otro miembro o a un administrador.
 - `responsableId` null es quien llama; con `sinResponsable: true` la tarea queda sin nadie y `responsableNombre` es null.
 - El orden del tablero es el mismo para todos. Reordenar dentro de una columna no sube `version` ni queda en el historial; cambiar de columna sí. Si la tarea de referencia no existe, no es visible o está en otra columna, responde `409`.
 - Cada persona tiene como máximo un temporizador activo: iniciar otro detiene el anterior. Cerrar una tarea detiene todos los suyos y reasignarla, el del responsable anterior.
-- Tablas `tarea`, `tarea_evento` y `tarea_tiempo` (`tareas.sql`, se crean y actualizan al arrancar).
+- Cada tarea trae `vinculos: [{ tipo, id, nombre, ruta, disponible, puedeQuitar }]` en el orden en que se adjuntaron (hasta 200) y `vinculo`, el primero, por compatibilidad. Si quien consulta no tiene acceso al registro, o ya no existe, `disponible` es false y `nombre` y `ruta` son null, sin distinguir el caso.
+- Adjuntar y quitar exigen poder editar la tarea y que esté abierta. No piden `version` ni la suben, y quedan en el historial (`registros_adjuntados` y `registros_quitados`, con sus `vinculos`).
+- Tablas `tarea`, `tarea_vinculo`, `tarea_evento` y `tarea_tiempo` (`tareas.sql`, se crean y actualizan al arrancar). `tarea.vinculo_tipo` y `vinculo_id` repiten el primer vínculo, y un trigger copia a `tarea_vinculo` el de las tareas que inserte una versión anterior del backend.
+
+#### Quién ve una tarea
+
+- Administración ve todas. Quien la creó y su responsable ven siempre las suyas, tengan o no acceso a sus registros.
+- Los demás miembros la ven solo si tienen acceso a **todos** sus registros; sin registros, la ven todos. Así, adjuntar solo puede restringir quién la ve. Una tarea oculta responde lo mismo que una inexistente.
+- Acceso a un registro: campañas, eventos y sus registros, si se tienen compartidos; solicitudes, solo las propias (por correo); ingresos y egresos, cualquier miembro; personas, instituciones, familias, ítems de catálogo y cuentas, con la sección compartida. Un registro borrado no da acceso, salvo el de un ingreso o egreso, que no afecta quién ve la tarea.
+- Ver la tarea no da acceso al registro. Para buscar, adjuntar, abrir o filtrar por un registro hay que tener acceso a él. Si no se pueden leer los accesos compartidos, eso responde `503` en los tipos que dependen de ellos, y esos registros aparecen como no disponibles.
+- Quitar un registro puede abrir la tarea a más personas: solo lo quita quien tiene acceso a él, o administración.
+- El responsable debe poder ver las solicitudes vinculadas y, si hay personas, instituciones, familias, ítems o cuentas, ser administrador, salvo que sea quien llama y tenga la sección. Se revisa al crear, asignar y adjuntar (`400`).
 
 Pruebas: `TareasIntegrationSpec`, con una base desechable en `TAREAS_TEST_JDBC_URL`.
 

@@ -81,6 +81,9 @@ Detalles de `modificar_api`:
 - **`archivo`** (`nombre`, `base64`, `tipo?`, `campo?`): se envía `multipart/form-data` con el `cuerpo` como campos de
   texto. El campo es `boleta` si la ruta termina en `/boleta` y `foto` en otro caso. Máximo 10 MB (la foto de persona
   admite 5 MB). Ejemplos: `POST /api/personas/12/foto`, `POST /api/ingresos/compra/boleta` con `{"boletaCompraId": 25}`.
+- **Registros de una tarea:** `POST /api/tareas/12/vinculos` con `{"vinculos": [{"tipo": "campana", "id": 3}]}` adjunta uno o
+  varios (todos o ninguno), `DELETE /api/tareas/12/vinculos/campana/3` quita uno, y `consultar_api` a `/api/tareas` con
+  `vinculoTipo` y `vinculoId` lista las tareas de un registro.
 - Los errores de la API vuelven como `isError: true` con el status y el mensaje (`400: El nombre es obligatorio`).
 
 | Variable | Valor por defecto | Uso |

@@ -139,6 +139,7 @@ object Autenticacion {
     (Set("PUT"), "^/api/egresos/[^/]+$".r, Requisito.Admin),
     (Set("POST"), "^/api/(ingresos|egresos)/[^/]+/anular$".r, Requisito.Admin),
     (Set("POST"), "^/api/solicitudes/[^/]+/entregar$".r, Requisito.Admin),
+    (Set("DELETE"), "^/api/tareas/[^/]+/vinculos/[^/]+/[^/]+$".r, Requisito.Operador),
     (operacion, "^/api/(ingresos|egresos|solicitudes|tareas)(/.*)?$".r, Requisito.Operador),
 
     // Lo que necesitan las pantallas de un evento o campaña para agregar a una persona con su grupo.

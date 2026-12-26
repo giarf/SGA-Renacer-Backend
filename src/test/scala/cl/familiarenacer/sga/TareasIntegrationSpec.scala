@@ -4,8 +4,8 @@ import cask.model.{Request, Response}
 import cask.router.Result
 import cl.familiarenacer.sga.api.routes.TareasRoutes
 import cl.familiarenacer.sga.mcp._
-import cl.familiarenacer.sga.modelos.{AccesosUsuario, MoverTarea, ResponsableTarea, Tarea, TareaError}
-import cl.familiarenacer.sga.repositorios.TareaRepository
+import cl.familiarenacer.sga.modelos.{AccesosUsuario, MoverTarea, ResponsableTarea, Tarea, TareaError, TipoAcceso, VinculoTarea}
+import cl.familiarenacer.sga.repositorios.{DestinosTarea, TareaRepository}
 import java.net.InetSocketAddress
 import java.sql.{Connection, DriverManager}
 import java.util.UUID
@@ -32,9 +32,10 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
   @volatile private var accesos = Map.empty[String, AccesosUsuario]
   private val responsables = List(ResponsableTarea(2, miembro.nombre, miembro.sub, esAdmin = false, miembro.email),
     ResponsableTarea(3, admin.nombre, admin.sub, esAdmin = true, admin.email))
+  @volatile private var directorio: () => List[ResponsableTarea] = () => responsables
   private val repo = new TareaRepository(() => conectar())
   private val app = new cask.Main {
-    val allRoutes = Seq(new TareasRoutes(repo, () => responsables, id => responsables.find(_.id == id)))
+    val allRoutes = Seq(new TareasRoutes(repo, () => directorio(), id => responsables.find(_.id == id)))
     override def mainDecorators = Seq(new cask.RawDecorator {
       def wrapFunction(ctx: Request, delegate: Delegate): Result[Response.Raw] = {
         val usuario = Option(ctx.exchange.getRequestHeaders.getFirst("Authorization")).flatMap(h => cuentas.get(h.stripPrefix("Bearer ")))
@@ -152,7 +153,7 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       val destino = json(enviar("GET", s"/$tarea/destino"))
       assert(id(destino) == registro && (destino \ "ruta").as[String].startsWith("/"))
       if (Set("persona", "institucion", "familia", "item_catalogo", "cuenta").contains(tipo)) {
-        assert(enviar("GET", s"/$tarea/destino", "miembro").status == 403)
+        assert(enviar("GET", s"/$tarea/destino", "miembro").status == 404)
         assert(!json(enviar("GET", "", "miembro")).as[List[JsValue]].exists(id(_) == tarea))
         assert(crear("Sin permiso", tipo, registro, "miembro").status == 403)
         assert(crear("Sin permiso para el responsable", tipo, registro, responsableId = Some(2)).status == 400)
@@ -356,8 +357,122 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       val antes = restricciones
       antigua.asegurarEsquema()
       assert(restricciones == antes)
+
+      def vinculos(id: Int) = antigua.detalle(id, admin)._1.vinculos.map(_.vinculo)
+      ejecutar("INSERT INTO campana VALUES (7, 'Siete'), (8, 'Ocho')")
+      assert(vinculos(2) == Seq(VinculoTarea("campana", 7)) && vinculos(1).isEmpty)
+      // Al quitar el primero queda el siguiente, y al quitar el último, ninguno; arrancar otra vez no los revive.
+      antigua.adjuntar(2, Seq(VinculoTarea("campana", 8)), admin, Nil)
+      antigua.quitar(2, VinculoTarea("campana", 7), admin)
+      antigua.asegurarEsquema()
+      assert(vinculos(2) == Seq(VinculoTarea("campana", 8)) && numero(s"SELECT vinculo_id FROM $viejo.tarea WHERE id = 2") == 8)
+      antigua.quitar(2, VinculoTarea("campana", 8), admin)
+      antigua.asegurarEsquema()
+      assert(vinculos(2).isEmpty && numero(s"SELECT count(*) FROM $viejo.tarea WHERE vinculo_tipo IS NOT NULL OR vinculo_id IS NOT NULL") == 0)
+      // Un backend anterior inserta y borra sin conocer tarea_vinculo.
+      ejecutar("""INSERT INTO tarea(descripcion, responsable_sub, responsable_nombre, creador_sub, estado, vinculo_tipo, vinculo_id)
+        VALUES ('Cinco', 'uid-admin', 'Administración', 'uid-admin', 'cerrada', 'campana', 7), ('Seis', 'uid-admin', 'Administración', 'uid-admin', 'cerrada', NULL, NULL);
+        INSERT INTO tarea_evento(tarea_id, accion, actor_sub, actor_nombre) VALUES (5, 'creada', 'uid-admin', 'Administración')""")
+      assert(vinculos(5) == Seq(VinculoTarea("campana", 7)) && vinculos(6).isEmpty && antigua.detalle(5, admin)._2.head.vinculos.isEmpty)
+      ejecutar("DELETE FROM tarea_evento WHERE tarea_id = 5; DELETE FROM tarea WHERE id = 5")
+      assert(numero(s"SELECT count(*) FROM $viejo.tarea_vinculo") == 0)
+      // Arrancar mientras otra instancia trabaja no produce interbloqueos.
+      val fallas = alMismoTiempo((0 until 6).map(hilo => () => (1 to 10).flatMap(n => Try {
+        if (hilo < 2) antigua.asegurarEsquema()
+        else if (hilo < 4) { antigua.adjuntar(1, Seq(VinculoTarea("campana", 7)), admin, Nil); antigua.detalle(1, admin); () }
+        else { antigua.quitar(1, VinculoTarea("campana", 7), admin); () }
+      }.failed.toOption))).flatten
+      assert(fallas.forall { case e: TareaError => e.status == 404; case _ => false }, fallas.filterNot(_.isInstanceOf[TareaError]).mkString("; "))
       assert(lista(porPosicion = true).filter(_.estado == "pendiente").map(_.id) == List(1, 4, 2) && antigua.detalle(1, admin)._1.tiempo.mio)
     } finally Using.resource(raw())(c => Using.resource(c.createStatement())(_.execute(s"DROP SCHEMA $viejo CASCADE")))
+  }
+
+  test("migrar desde el esquema con un vínculo por tarea copia los existentes y los que se insertan durante la migración") {
+    assume(db.nonEmpty, "Define TAREAS_TEST_JDBC_URL con una base desechable.")
+    val previo = schema + "_previo"
+    def abrir() = { val c = raw(); Using.resource(c.createStatement())(_.execute(s"SET search_path TO $previo")); c }
+    def ejecutar(c: Connection, texto: String) = Using.resource(c.createStatement())(_.execute(texto))
+    def insertar(c: Connection, desc: String, tipo: String, registro: Int) = ejecutar(c,
+      s"INSERT INTO tarea(descripcion, creador_sub, vinculo_tipo, vinculo_id, posicion) VALUES ('$desc', 'uid-otro', '$tipo', $registro, -5)")
+    Using.resource(raw())(ejecutar(_, s"CREATE SCHEMA $previo"))
+    try {
+      Using.resource(abrir()) { c =>
+        ejecutar(c, """
+        CREATE TABLE IF NOT EXISTS tarea (
+          id SERIAL PRIMARY KEY,
+          descripcion TEXT NOT NULL CHECK (length(trim(descripcion)) BETWEEN 1 AND 2000),
+          responsable_sub TEXT NOT NULL,
+          responsable_nombre TEXT NOT NULL,
+          creador_sub TEXT NOT NULL,
+          estado TEXT NOT NULL DEFAULT 'pendiente'
+            CHECK (estado IN ('pendiente', 'en_curso', 'lista_para_verificar', 'cerrada')),
+          vinculo_tipo TEXT,
+          vinculo_id INTEGER,
+          version INTEGER NOT NULL DEFAULT 1,
+          creada_en TIMESTAMPTZ NOT NULL DEFAULT now(),
+          CHECK ((vinculo_tipo IS NULL) = (vinculo_id IS NULL)),
+          CHECK (vinculo_id > 0)
+        );
+        ALTER TABLE tarea ADD COLUMN IF NOT EXISTS prioridad TEXT NOT NULL DEFAULT 'sin_prioridad'
+          CHECK (prioridad IN ('sin_prioridad', 'baja', 'media', 'alta', 'urgente'));
+        ALTER TABLE tarea ADD COLUMN IF NOT EXISTS fecha_limite DATE;
+        ALTER TABLE tarea ADD COLUMN IF NOT EXISTS posicion INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE tarea ALTER COLUMN responsable_sub DROP NOT NULL, ALTER COLUMN responsable_nombre DROP NOT NULL;
+        CREATE INDEX IF NOT EXISTS tarea_estado_posicion_idx ON tarea(estado, posicion, id DESC);
+        CREATE INDEX IF NOT EXISTS tarea_estado_id_idx ON tarea(estado, id DESC);
+        CREATE INDEX IF NOT EXISTS tarea_responsable_estado_idx ON tarea(responsable_sub, estado, id DESC);
+        CREATE INDEX IF NOT EXISTS tarea_vinculo_idx ON tarea(vinculo_tipo, vinculo_id);
+        CREATE TABLE IF NOT EXISTS tarea_evento (
+          id BIGSERIAL PRIMARY KEY,
+          tarea_id INTEGER NOT NULL REFERENCES tarea(id),
+          accion TEXT NOT NULL,
+          actor_sub TEXT NOT NULL,
+          actor_nombre TEXT NOT NULL,
+          fecha TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS tarea_evento_tarea_idx ON tarea_evento(tarea_id, id);
+        CREATE TABLE IF NOT EXISTS tarea_tiempo (
+          id BIGSERIAL PRIMARY KEY,
+          tarea_id INTEGER NOT NULL REFERENCES tarea(id),
+          usuario_sub TEXT NOT NULL,
+          usuario_nombre TEXT NOT NULL,
+          inicio TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+          fin TIMESTAMPTZ,
+          CHECK (fin >= inicio)
+        );
+        CREATE INDEX IF NOT EXISTS tarea_tiempo_tarea_idx ON tarea_tiempo(tarea_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS tarea_tiempo_activo_idx ON tarea_tiempo(usuario_sub) WHERE fin IS NULL;
+        CREATE TABLE ingreso_recurso(id INTEGER PRIMARY KEY, tipo_transaccion TEXT, fecha DATE, monto_total NUMERIC);
+        CREATE TABLE cuenta_financiera(id INTEGER PRIMARY KEY, nombre TEXT);
+        INSERT INTO ingreso_recurso VALUES (6, 'Compra', CURRENT_DATE, 1);
+        INSERT INTO tarea(descripcion, creador_sub, prioridad, fecha_limite, posicion, version) VALUES ('General', 'uid-otro', 'alta', '2026-08-15', 3, 7);
+        INSERT INTO tarea_evento(tarea_id, accion, actor_sub, actor_nombre) VALUES (1, 'creada', 'uid-otro', 'Otro');
+        INSERT INTO tarea_tiempo(tarea_id, usuario_sub, usuario_nombre) VALUES (1, 'uid-otro', 'Otro')""")
+        insertar(c, "Existente", "ingreso", 6)
+        insertar(c, "Existente borrado", "cuenta", 9)
+      }
+      val migrado = new TareaRepository(() => abrir())
+      def refsDe(id: Int) = migrado.detalle(id, admin)._1.vinculos.map(_.vinculo)
+      val hilos = java.util.concurrent.Executors.newFixedThreadPool(2)
+      implicit val ec: ExecutionContext = ExecutionContext.fromExecutor(hilos)
+      try Using.resource(abrir()) { sinConfirmar =>
+        // Una inserción sin confirmar detiene la migración, y otra llega mientras la migración espera.
+        sinConfirmar.setAutoCommit(false)
+        insertar(sinConfirmar, "Antes", "ingreso", 6)
+        val migracion = Future(migrado.asegurarEsquema())
+        Thread.sleep(400)
+        val durante = Future(Using.resource(abrir())(insertar(_, "Durante", "ingreso", 6)))
+        Thread.sleep(400)
+        assert(!migracion.isCompleted && !durante.isCompleted)
+        sinConfirmar.commit()
+        Await.result(migracion, 20.seconds); Await.result(durante, 20.seconds)
+      } finally hilos.shutdownNow()
+      migrado.asegurarEsquema()
+      val (general, eventos, tiempos) = migrado.detalle(1, admin)
+      assert(general.vinculos.isEmpty && general.version == 7 && general.prioridad == "alta" && eventos.map(_.vinculos) == List(Nil) && tiempos.size == 1)
+      assert(Seq(2, 4, 5).forall(refsDe(_) == Seq(VinculoTarea("ingreso", 6))) && refsDe(3) == Seq(VinculoTarea("cuenta", 9)))
+      assert(numero(s"SELECT count(*) FROM $previo.tarea_vinculo") == 4)
+    } finally Using.resource(raw())(ejecutar(_, s"DROP SCHEMA $previo CASCADE"))
   }
 
   test("prioridad y fecha límite: valores por defecto, creación y filtros") {
@@ -561,5 +676,391 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       assert(s.last.isSuccess && s.init.flatMap(_.failed.toOption).forall { case e: TareaError => e.status == 409; case _ => false }, s.mkString("; "))
       assert(activos(ver(t)) == ((0, false)))
     }
+  }
+
+  private type Ref = (String, Int)
+  private def refs(vs: Seq[Ref]) = vs.map { case (tipo, id) => Json.obj("tipo" -> tipo, "id" -> id) }
+  private def adjuntar(id: Int, actor: String, vs: Ref*) = enviar("POST", s"/$id/vinculos", actor, body = Some(Json.obj("vinculos" -> refs(vs))))
+  private def quitar(id: Int, actor: String, v: Ref) = enviar("DELETE", s"/$id/vinculos/${v._1}/${v._2}", actor)
+  private def vinculos(j: JsValue) = (j \ "vinculos").as[List[JsObject]]
+  private def pares(j: JsValue): List[Ref] = vinculos(j).map(v => ((v \ "tipo").as[String], (v \ "id").as[Int]))
+  private def crearCon(desc: String, actor: String, vs: Seq[Ref], campos: JsObject = Json.obj()) =
+    enviar("POST", "", actor, body = Some(Json.obj("descripcion" -> desc, "vinculos" -> refs(vs)) ++ campos))
+  private def oculto(v: JsObject) = (v \ "nombre").get == JsNull && (v \ "ruta").get == JsNull && !(v \ "disponible").as[Boolean] && !(v \ "puedeQuitar").as[Boolean]
+  private def columnas(id: Int) = numero(s"""SELECT count(*) FROM tarea t WHERE id = $id AND concat_ws(' ', vinculo_tipo, vinculo_id) =
+    COALESCE((SELECT concat_ws(' ', tipo, registro_id) FROM tarea_vinculo WHERE tarea_id = t.id ORDER BY orden LIMIT 1), '')""") == 1
+
+  /** Un registro propio de cada tipo, llamado «Reservado», y los accesos con que un miembro llega a él. La solicitud es de `correo`. */
+  private def docena(base: Int, correo: String): Seq[(String, Int, AccesosUsuario)] = {
+    assume(db.nonEmpty, "Define TAREAS_TEST_JDBC_URL con una base desechable.")
+    // La solicitud propia exige una sola ficha con ese correo.
+    sql(s"""UPDATE entidad SET correo = NULL WHERE correo = '$correo';
+      INSERT INTO campana VALUES ($base, 'Reservado'); INSERT INTO campana_participante VALUES ($base, $base, $base);
+      INSERT INTO asistencia_evento VALUES ($base, 'Reservado'); INSERT INTO asistencia_persona VALUES ($base, $base, $base);
+      INSERT INTO entidad VALUES ($base, '$correo'); INSERT INTO persona_natural VALUES ($base, 'Reservado', 'Uno');
+      INSERT INTO institucion VALUES ($base, 'Reservado'); INSERT INTO familia VALUES ($base, 'Reservado');
+      INSERT INTO solicitud_material VALUES ($base, $base, 'Reservado', now()); INSERT INTO ingreso_recurso VALUES ($base, 'Reservado', CURRENT_DATE, 1);
+      INSERT INTO egreso_recurso VALUES ($base, 'Reservado', CURRENT_DATE); INSERT INTO item_catalogo VALUES ($base, 'Reservado');
+      INSERT INTO cuenta_financiera VALUES ($base, 'Reservado')""")
+    val campana = AccesosUsuario(campanas = Set(base)); val evento = AccesosUsuario(eventos = Set(base))
+    def seccion(s: String) = AccesosUsuario(secciones = Set(s))
+    Seq(("campana", base, campana), ("participante_campana", base, campana), ("evento_asistencia", base, evento), ("registro_asistencia", base, evento),
+      ("persona", base, seccion(TipoAcceso.Entidades)), ("institucion", base, seccion(TipoAcceso.Entidades)), ("familia", base, seccion(TipoAcceso.Familias)),
+      ("solicitud", base, AccesosUsuario()), ("ingreso", base, AccesosUsuario()), ("egreso", base, AccesosUsuario()),
+      ("item_catalogo", base, seccion(TipoAcceso.Catalogo)), ("cuenta", base, seccion(TipoAcceso.Cuentas)))
+  }
+  private val libres = Set("ingreso", "egreso")
+  private val deSeccion = Set("persona", "institucion", "familia", "item_catalogo", "cuenta")
+  private val todoCompartido = AccesosUsuario(TipoAcceso.secciones, (1000 to 9999).toSet, (1000 to 9999).toSet)
+
+  test("cada tipo: sin acceso no se ve, adjunta, quita, filtra ni nombra; con acceso, sí") {
+    val casos = docena(1000, otro.email)
+    assert(casos.map(_._1).toSet == DestinosTarea.tipos.map(_.clave).toSet)
+    for ((tipo, r, acceso) <- casos) {
+      val ref = tipo -> r
+      val ajena = id(json(crearCon(s"Tipo de registro [$tipo]", "admin", Seq(ref)), 201))
+      // `miembro` nunca tiene acceso (la solicitud es de `otro`), salvo a ingresos y egresos.
+      if (!libres(tipo)) {
+        val inexistente = enviar("GET", "/999999", "miembro").texto
+        for (resp <- Seq(enviar("GET", s"/$ajena", "miembro"), adjuntar(ajena, "miembro", "ingreso" -> 6), quitar(ajena, "miembro", ref)))
+          assert(resp.status == 404 && resp.texto == inexistente, tipo)
+        assert(visibles("miembro", "q" -> s"Tipo de registro [$tipo]").isEmpty, tipo)
+        val propia = nueva(s"Propia sin acceso [$tipo]", "miembro")
+        val esperado = if (tipo == "solicitud") 404 else 403
+        for (resp <- Seq(adjuntar(propia, "miembro", ref), crearCon("No", "miembro", Seq(ref)),
+          enviar("GET", "", "miembro", Seq("vinculoTipo" -> tipo, "vinculoId" -> r.toString)))) {
+          assert(resp.status == esperado && !resp.texto.contains("Reservado"), s"$tipo ${resp.texto}")
+        }
+        assert(vinculos(ver(propia, "miembro")).isEmpty)
+        // Quien la creó la conserva aunque administración le adjunte algo ajeno: ve tipo e id, no el nombre, y no lo quita.
+        json(enviar("PUT", s"/$propia/responsable", "miembro", body = Some(Json.obj("responsableId" -> 3, "version" -> 1))))
+        assert((vinculos(json(adjuntar(propia, "admin", ref))).head \ "puedeQuitar").as[Boolean])
+        for (vista <- Seq(ver(propia, "miembro"), json(enviar("GET", "", "miembro", Seq("q" -> s"Propia sin acceso [$tipo]"))).as[List[JsObject]].head))
+          assert(pares(vista) == List(ref) && vinculos(vista).forall(oculto) && !vista.toString.contains("Reservado"), tipo)
+        assert(quitar(propia, "miembro", ref).status == 403 && enviar("GET", s"/$propia/destino", "miembro").status == esperado, tipo)
+        assert(enviar("GET", s"/$propia", "otro").status == (if (tipo == "solicitud") 200 else 404), tipo)
+        json(enviar("PUT", s"/$propia", "miembro", body = Some(Json.obj("descripcion" -> "Sigue siendo suya", "prioridad" -> "alta", "version" -> 2))))
+      }
+      conAccesos("otro" -> acceso) {
+        val vista = ver(ajena, "otro")
+        val v = vinculos(vista).head
+        assert((v \ "nombre").as[String].contains("Reservado") && (v \ "ruta").as[String].contains(r.toString) && (v \ "disponible").as[Boolean], tipo)
+        assert(!(v \ "puedeQuitar").as[Boolean] && adjuntar(ajena, "otro", "ingreso" -> 6).status == 403 && quitar(ajena, "otro", ref).status == 403)
+        assert(visibles("otro", "vinculoTipo" -> tipo, "vinculoId" -> r.toString).contains(ajena))
+        assert(visibles("otro", "vinculoTipo" -> tipo, "vinculoId" -> r.toString, "editables" -> "true").isEmpty)
+        val propia = nueva(s"Propia con acceso [$tipo]", "otro")
+        val con = json(adjuntar(propia, "otro", ref))
+        assert(pares(con) == List(ref) && (vinculos(con).head \ "puedeQuitar").as[Boolean] && (con \ "vinculo" \ "id").as[Int] == r && columnas(propia), tipo)
+        assert(visibles("otro", "vinculoTipo" -> tipo, "vinculoId" -> r.toString, "editables" -> "true") == List(propia), tipo)
+        assert(id(json(enviar("GET", s"/$propia/destino", "otro"))) == r)
+        val sin = json(quitar(propia, "otro", ref))
+        assert(vinculos(sin).isEmpty && (sin \ "vinculo").get == JsNull && (sin \ "version").as[Int] == 1 && columnas(propia), tipo)
+        assert(quitar(propia, "otro", ref).status == 404)
+        val historial = (ver(propia, "otro") \ "historial").as[List[JsObject]]
+        assert(historial.map(h => (h \ "accion").as[String]) == List("creada", "registros_adjuntados", "registros_quitados") && historial.map(pares) == List(Nil, List(ref), List(ref)))
+        json(crearCon("Creada con acceso", "otro", Seq(ref)), 201)
+      }
+    }
+    // Una sección compartida no abre las demás.
+    conAccesos("miembro" -> AccesosUsuario(secciones = Set(TipoAcceso.Familias))) {
+      val tipos = json(enviar("GET", "/tipos", "miembro")).as[List[JsObject]].map(t => (t \ "tipo").as[String])
+      assert(tipos.filter(deSeccion) == List("familia"))
+      assert(json(enviar("GET", "/destinos", "miembro", Seq("tipo" -> "familia", "q" -> "Reservado"))).as[List[JsValue]].map(id) == List(1000))
+      assert(enviar("GET", "/destinos", "miembro", Seq("tipo" -> "cuenta")).status == 403)
+    }
+  }
+
+  test("un miembro ve una tarea ajena solo si tiene acceso a todos sus registros, y la paginación lo respeta") {
+    val refsTodas = docena(2000, otro.email).map { case (tipo, r, acceso) => (tipo -> r, acceso) }
+    val completa = id(json(crearCon("Mezcla completa", "admin", refsTodas.map(_._1)), 201))
+    assert(pares(ver(completa)) == refsTodas.map(_._1).toList)
+    val todo = AccesosUsuario(TipoAcceso.secciones, Set(2000), Set(2000))
+    conAccesos("otro" -> todo)(assert(vinculos(ver(completa, "otro")).forall(v => (v \ "disponible").as[Boolean])))
+    // Basta que falte uno.
+    for (parcial <- TipoAcceso.secciones.toSeq.map(s => todo.copy(secciones = todo.secciones - s)) ++ Seq(todo.copy(eventos = Set(2001)), todo.copy(campanas = Set.empty)))
+      conAccesos("otro" -> parcial)(assert(enviar("GET", s"/$completa", "otro").status == 404 && visibles("otro", "q" -> "Mezcla completa").isEmpty, parcial))
+    conAccesos("miembro" -> todo)(assert(enviar("GET", s"/$completa", "miembro").status == 404)) // la solicitud es de otra persona
+
+    // Todos los pares con un ingreso, en ambos órdenes: el segundo registro cuenta tanto como el primero.
+    for ((ref, acceso) <- refsTodas if !libres(ref._1); orden <- Seq(Seq(ref, "ingreso" -> 6), Seq("ingreso" -> 6, ref))) {
+      val t = id(json(crearCon(s"Par ${ref._1}", "admin", orden), 201))
+      assert(enviar("GET", s"/$t", "miembro").status == 404 && !visibles("miembro", "vinculoTipo" -> "ingreso", "vinculoId" -> "6", "limite" -> "100").contains(t), orden)
+      conAccesos("otro" -> acceso)(assert(ver(t, "otro") != JsNull && visibles("otro", "vinculoTipo" -> "ingreso", "vinculoId" -> "6", "q" -> s"Par ${ref._1}").contains(t), orden))
+    }
+
+    val vistas = (1 to 3).map { n =>
+      json(crearCon(s"Hoja oculta $n", "admin", Seq("ingreso" -> 6, "campana" -> 2000)), 201)
+      id(json(crearCon(s"Hoja visible $n", "admin", Seq("ingreso" -> 6, "egreso" -> 7)), 201))
+    }.reverse.toList
+    assert(visibles("otro", "q" -> "Hoja", "limite" -> "2") == vistas.take(2) && visibles("otro", "q" -> "Hoja", "limite" -> "2", "offset" -> "2") == vistas.drop(2))
+
+    // Adjuntar restringe y quitar vuelve a abrir. Una tarea oculta tampoco sirve de ancla.
+    val abierta = nueva("Abierta y cerrada"); val propia = nueva("Ancla de otro", "otro")
+    json(enviar("GET", s"/$abierta", "otro"))
+    json(adjuntar(abierta, "admin", "campana" -> 2000))
+    assert(enviar("GET", s"/$abierta", "otro").status == 404)
+    assert(mover(propia, "pendiente", antesDe = Some(abierta), actor = "otro").texto == mover(propia, "pendiente", antesDe = Some(999999), actor = "otro").texto)
+    json(quitar(abierta, "admin", "campana" -> 2000))
+    json(enviar("GET", s"/$abierta", "otro"))
+  }
+
+  test("adjuntar varios es todo o nada, sin duplicados, con límite y sin tocar la versión") {
+    docena(3000, miembro.email.replace("operadora", "nadie"))
+    val t = nueva("Lote", "miembro")
+    def intacta() = assert(vinculos(ver(t)).isEmpty && acciones(t) == List("creada") && columnas(t))
+    for ((malo, estado) <- Seq[(Ref, Int)](("campana" -> 3000, 403), ("persona" -> 3000, 403), ("solicitud" -> 3000, 404), ("egreso" -> 999999, 404), ("ingreso" -> 0, 404),
+      ("inventado" -> 1, 400)); lote <- Seq(Seq("ingreso" -> 6, malo), Seq(malo, "ingreso" -> 6))) {
+      assert(adjuntar(t, "miembro", lote: _*).status == estado, malo)
+      assert(crearCon("Lote inválido", "miembro", lote).status == estado, malo)
+    }
+    intacta()
+    assert(numero("SELECT count(*) FROM tarea WHERE descripcion = 'Lote inválido'") == 0)
+    assert(adjuntar(t, "miembro").status == 400 && enviar("POST", s"/$t/vinculos", "miembro", body = Some(Json.obj())).status == 400)
+    assert(adjuntar(999999, "miembro", "ingreso" -> 6).status == 404 && adjuntar(t, "otro", "ingreso" -> 6).status == 403)
+
+    val hecha = json(adjuntar(t, "miembro", "ingreso" -> 6, "egreso" -> 7, "ingreso" -> 6))
+    assert(pares(hecha) == List("ingreso" -> 6, "egreso" -> 7) && (hecha \ "version").as[Int] == 1)
+    json(adjuntar(t, "miembro", "egreso" -> 7))
+    assert(acciones(t) == List("creada", "registros_adjuntados"))
+    json(adjuntar(t, "miembro", "egreso" -> 7, "ingreso" -> 3000))
+    val ultimo = (ver(t) \ "historial").as[List[JsObject]].last
+    assert(pares(ultimo) == List("ingreso" -> 3000))
+    json(editar(t, 1, "miembro")) // con la versión de antes de adjuntar
+    json(quitar(t, "miembro", "ingreso" -> 6))
+    assert(pares(ver(t)) == List("egreso" -> 7, "ingreso" -> 3000) && columnas(t))
+    json(adjuntar(t, "miembro", "ingreso" -> 6))
+    assert(pares(ver(t)) == List("egreso" -> 7, "ingreso" -> 3000, "ingreso" -> 6))
+
+    sql("INSERT INTO ingreso_recurso SELECT n, 'Compra', CURRENT_DATE, 1 FROM generate_series(30000, 30200) n")
+    val muchos = (30000 to 30200).map("ingreso" -> _)
+    assert(adjuntar(t, "miembro", muchos: _*).status == 400 && adjuntar(t, "miembro", muchos.take(198): _*).status == 400 && crearCon("Demasiados", "miembro", muchos).status == 400)
+    assert(vinculos(json(adjuntar(t, "miembro", muchos.take(197): _*))).size == 200 && adjuntar(t, "miembro", muchos(198)).status == 400)
+    json(adjuntar(t, "miembro", muchos.head)) // ya lo tenía
+
+    json(cambiar(t, "lista_para_verificar", 2, "miembro")); json(cambiar(t, "cerrada", 3, "miembro"))
+    assert(adjuntar(t, "miembro", "ingreso" -> 6).status == 409 && quitar(t, "admin", "ingreso" -> 6).status == 409)
+    assert(vinculos(ver(t)).forall(v => !(v \ "puedeQuitar").as[Boolean]) && !visibles("miembro", "editables" -> "true", "limite" -> "100").contains(t))
+    json(enviar("DELETE", s"/$t"))
+    assert(numero(s"SELECT count(*) FROM tarea_vinculo WHERE tarea_id = $t") == 0)
+  }
+
+  test("el POST antiguo con vinculo sigue igual y se une a vinculos sin duplicar") {
+    val antigua = json(crear("Formato antiguo", "ingreso", 6, "miembro"), 201)
+    assert((antigua \ "vinculo").get == Json.obj("tipo" -> "ingreso", "id" -> 6) && pares(antigua) == List("ingreso" -> 6) && columnas(id(antigua)))
+    val creada = (ver(id(antigua)) \ "historial").as[List[JsObject]].head
+    assert((creada \ "accion").as[String] == "creada" && pares(creada) == List("ingreso" -> 6))
+    val ambos = json(crearCon("Formatos juntos", "miembro", Seq("egreso" -> 7, "ingreso" -> 6, "egreso" -> 7), Json.obj("vinculo" -> Json.obj("tipo" -> "ingreso", "id" -> 6))), 201)
+    assert(pares(ambos) == List("ingreso" -> 6, "egreso" -> 7) && (ambos \ "vinculo" \ "tipo").as[String] == "ingreso" && columnas(id(ambos)))
+    val general = json(crearCon("Sin registros", "miembro", Nil), 201)
+    assert((general \ "vinculo").get == JsNull && (general \ "vinculos").get == Json.arr())
+  }
+
+  test("los filtros por registro y editables se combinan con los demás") {
+    sql("INSERT INTO ingreso_recurso VALUES (4000, 'Compra', CURRENT_DATE, 1)")
+    val deOtro = id(json(crearCon("Filtrable A", "otro", Seq("ingreso" -> 4000)), 201))
+    val mia = id(json(crearCon("Filtrable B", "miembro", Seq("egreso" -> 7, "ingreso" -> 4000), Json.obj("prioridad" -> "alta")), 201))
+    val registro = Seq("vinculoTipo" -> "ingreso", "vinculoId" -> "4000")
+    assert(visibles("miembro", registro: _*) == List(mia, deOtro))
+    assert(visibles("miembro", registro :+ ("editables" -> "true"): _*) == List(mia) && visibles("admin", registro :+ ("editables" -> "true"): _*) == List(mia, deOtro))
+    assert(visibles("miembro", registro :+ ("prioridad" -> "alta"): _*) == List(mia) && visibles("miembro", registro ++ Seq("limite" -> "1", "offset" -> "1"): _*) == List(deOtro))
+    assert(visibles("miembro", "vinculoTipo" -> "", "vinculoId" -> "", "q" -> "Filtrable") == List(mia, deOtro))
+    for (malo <- Seq(Seq("vinculoTipo" -> "ingreso"), Seq("vinculoId" -> "6"), Seq("vinculoTipo" -> "ingreso", "vinculoId" -> "x"), Seq("vinculoTipo" -> "inventado", "vinculoId" -> "6")))
+      assert(enviar("GET", "", "miembro", malo).status == 400, malo)
+    assert(enviar("GET", "", "miembro", Seq("vinculoTipo" -> "ingreso", "vinculoId" -> "999999")).status == 404)
+  }
+
+  test("sin poder leer los accesos no se adjunta ni se busca, y la lista sigue saliendo") {
+    for ((tipo, r, _) <- docena(5000, "nadie@example.test") if !libres(tipo) && tipo != "solicitud") {
+      val propia = conAccesos("miembro" -> todoCompartido)(id(json(crearCon(s"Sin lectura [$tipo]", "miembro", Seq("ingreso" -> 6, tipo -> r)), 201)))
+      val limpia = nueva(s"Sin lectura limpia [$tipo]", "miembro")
+      val ajena = id(json(crearCon(s"Sin lectura ajena [$tipo]", "admin", Seq(tipo -> r)), 201))
+      conAccesos("miembro" -> AccesosUsuario.noDisponibles) {
+        for (resp <- Seq(adjuntar(limpia, "miembro", tipo -> r), crearCon("No", "miembro", Seq(tipo -> r)), quitar(propia, "miembro", tipo -> r),
+          enviar("GET", "/destinos", "miembro", Seq("tipo" -> tipo)), enviar("GET", "", "miembro", Seq("vinculoTipo" -> tipo, "vinculoId" -> r.toString))))
+          assert(resp.status == 503 && !resp.texto.contains("Reservado"), s"$tipo ${resp.texto}")
+        val fila = json(enviar("GET", "", "miembro", Seq("q" -> s"Sin lectura [$tipo]"))).as[List[JsObject]].head
+        assert(id(fila) == propia && (vinculos(fila).head \ "disponible").as[Boolean] && oculto(vinculos(fila).last))
+        assert(enviar("GET", s"/$ajena", "miembro").status == 404)
+        json(adjuntar(limpia, "miembro", "egreso" -> 7))
+      }
+    }
+  }
+
+  test("un registro borrado queda igual que uno sin acceso, y solo administración lo quita") {
+    val casos = docena(6000, otro.email)
+    val tareas = casos.map { case (tipo, r, _) => (tipo, r, conAccesos("otro" -> todoCompartido)(id(json(crearCon(s"Borrado [$tipo]", "otro", Seq(tipo -> r)), 201))),
+      id(json(crearCon(s"Borrado ajeno [$tipo]", "admin", Seq(tipo -> r)), 201))) }
+    val sinAcceso = tareas.map { case (tipo, _, propia, _) => tipo -> (ver(propia, "otro") \ "vinculos").get }.toMap
+    sql(Seq("campana_participante", "campana", "asistencia_persona", "asistencia_evento", "institucion", "familia", "solicitud_material", "ingreso_recurso", "egreso_recurso",
+      "item_catalogo", "cuenta_financiera").map(t => s"DELETE FROM $t WHERE ${if (t == "institucion") "entidad_id" else "id"} = 6000").mkString("; ") + "; DELETE FROM persona_natural WHERE entidad_id = 6000")
+    conAccesos("otro" -> todoCompartido) {
+      for ((tipo, r, propia, ajena) <- tareas) {
+        val vista = ver(propia, "otro")
+        assert(vinculos(vista).forall(oculto) && pares(vista) == List(tipo -> r), tipo)
+        if (!libres(tipo) && tipo != "solicitud") assert((vista \ "vinculos").get == sinAcceso(tipo), tipo)
+        assert(enviar("GET", s"/$ajena", "otro").status == (if (libres(tipo)) 200 else 404), tipo)
+        assert(quitar(propia, "otro", tipo -> r).status == 403)
+        val deAdmin = vinculos(ver(propia)).head
+        assert(!(deAdmin \ "disponible").as[Boolean] && (deAdmin \ "puedeQuitar").as[Boolean])
+        assert(vinculos(json(quitar(propia, "admin", tipo -> r))).isEmpty)
+      }
+    }
+  }
+
+  test("el responsable se valida sobre todos los registros al crear, asignar y adjuntar") {
+    docena(7000, "nadie@example.test")
+    def asignar(t: Int, v: Int, actor: String, a: Option[Int]) = enviar("PUT", s"/$t/responsable", actor, body = Some(Json.obj("responsableId" -> a, "version" -> v)))
+    val a2 = Json.obj("responsableId" -> 2)
+    assert(crearCon("Resp", "admin", Seq("ingreso" -> 6, "persona" -> 7000), a2).status == 400 && crearCon("Resp", "admin", Seq("ingreso" -> 6, "solicitud" -> 7000), a2).status == 400)
+    json(crearCon("Resp", "admin", Seq("solicitud" -> 4, "ingreso" -> 6), a2), 201)
+
+    val encargada = nueva("Encargada", responsableId = Some(2))
+    for (tipo <- deSeccion + "solicitud") assert(adjuntar(encargada, "admin", "ingreso" -> 6, tipo -> 7000).status == 400, tipo)
+    json(adjuntar(encargada, "admin", "campana" -> 7000, "solicitud" -> 4)) // lo compartido no se exige al responsable
+    assert(pares(ver(encargada, "miembro")) == List("campana" -> 7000, "solicitud" -> 4))
+    // Sin directorio no se concede, y si no hace falta no se consulta.
+    directorio = () => throw new cl.familiarenacer.sga.usuarios.AuthentikError(502, "sin directorio")
+    try {
+      assert(adjuntar(encargada, "admin", "persona" -> 7000).status == 503)
+      val libre = nueva("Encargada libre", responsableId = Some(2))
+      json(adjuntar(libre, "admin", "campana" -> 7000)); json(adjuntar(libre, "admin", "campana" -> 7000))
+      directorio = () => Nil // ya no es miembro
+      assert(adjuntar(libre, "admin", "persona" -> 7000).status == 400)
+    } finally directorio = () => responsables
+
+    conAccesos("miembro" -> AccesosUsuario(secciones = Set(TipoAcceso.Entidades))) {
+      val propia = id(json(crearCon("Con sección", "miembro", Seq("persona" -> 7000)), 201))
+      json(adjuntar(propia, "miembro", "institucion" -> 7000))
+      json(asignar(propia, 1, "miembro", Some(3)))
+      assert(asignar(propia, 2, "admin", Some(2)).status == 400) // de otra persona no se sabe si tiene la sección
+      json(asignar(propia, 2, "miembro", None))
+    }
+    // Reasignar no exige que quien llama tenga acceso a los registros.
+    val sinSeccion = nueva("Reasignable", "miembro")
+    json(asignar(sinSeccion, 1, "miembro", Some(3))); json(adjuntar(sinSeccion, "admin", "persona" -> 7000))
+    assert(asignar(sinSeccion, 2, "miembro", None).status == 400)
+    json(asignar(sinSeccion, 2, "miembro", Some(3)))
+    json(enviar("PUT", s"/$sinSeccion/responsable", "miembro", body = Some(Json.obj("sinResponsable" -> true, "version" -> 2))))
+  }
+
+  test("el directorio se consulta sin la tarea bloqueada y después se revalida todo") {
+    docena(8000, "nadie@example.test")
+    val t = nueva("Directorio lento", "miembro", Some(3))
+    def durante(cambio: => Unit, registro: Ref = "persona" -> 8000): RespuestaApi = {
+      directorio = () => { cambio; responsables }
+      try adjuntar(t, "admin", registro) finally directorio = () => responsables
+    }
+    json(enviar("PUT", s"/$t/responsable", "miembro", body = Some(Json.obj("responsableId" -> JsNull, "version" -> 1))))
+    // Si la fila siguiera bloqueada, esta edición no terminaría.
+    assert(durante { sql(s"SET lock_timeout = '3s'; UPDATE tarea SET responsable_sub = '${admin.sub}', responsable_nombre = 'Administración' WHERE id = $t") }.status == 200)
+    json(quitar(t, "admin", "persona" -> 8000))
+    sql(s"UPDATE tarea SET responsable_sub = 'uid-jefa', responsable_nombre = 'Jefa' WHERE id = $t")
+    assert(durante(sql(s"UPDATE tarea SET responsable_sub = '${miembro.sub}' WHERE id = $t")).status == 400) // el nuevo responsable no es administrador
+    assert(durante(sql("DELETE FROM persona_natural WHERE entidad_id = 8000")).status == 404)
+    assert(durante(sql(s"UPDATE tarea SET estado = 'cerrada' WHERE id = $t"), "familia" -> 8000).status == 409 && vinculos(ver(t)).isEmpty)
+  }
+
+  test("adjuntos y quitados simultáneos no pierden ni duplican registros") {
+    sql("INSERT INTO ingreso_recurso SELECT n, 'Compra', CURRENT_DATE, 1 FROM generate_series(9000, 9019) n")
+    val t = nueva("Simultáneos", "miembro")
+    val todos = (9000 to 9019).map(VinculoTarea("ingreso", _))
+    val pasos = (0 until 8).map(hilo => () => Try(repo.adjuntar(t, if (hilo % 2 == 0) todos else todos.reverse, miembro, Nil)))
+    val r = alMismoTiempo(pasos)
+    assert(r.forall(_.isSuccess), r.mkString("; "))
+    assert(pares(ver(t)).size == 20 && acciones(t) == List("creada", "registros_adjuntados") && columnas(t))
+    val mezcla = alMismoTiempo((0 until 8).map(hilo => () => todos.flatMap(v => Try(
+      if (hilo % 2 == 0) repo.quitar(t, v, miembro) else repo.adjuntar(t, Seq(v), miembro, Nil)).failed.toOption))).flatten
+    assert(mezcla.forall { case e: TareaError => e.status == 404; case _ => false }, mezcla.mkString("; "))
+    assert(columnas(t) && pares(ver(t)).distinct.size == pares(ver(t)).size)
+    // Quien espera la fila ve los registros recién adjuntados, no los de antes de esperar.
+    docena(9100, "nadie@example.test")
+    val abierta = nueva("Carrera de visibilidad")
+    Using.resource(conectar()) { c =>
+      c.setAutoCommit(false)
+      Using.resource(c.createStatement())(_.execute(s"SELECT 1 FROM tarea WHERE id = $abierta FOR UPDATE; INSERT INTO tarea_vinculo(tarea_id, tipo, registro_id) VALUES ($abierta, 'campana', 9100)"))
+      val hilos = java.util.concurrent.Executors.newSingleThreadExecutor()
+      try {
+        val espera = Future(adjuntar(abierta, "otro", "ingreso" -> 6).status)(ExecutionContext.fromExecutor(hilos))
+        Thread.sleep(500)
+        assert(!espera.isCompleted)
+        c.commit()
+        assert(Await.result(espera, 20.seconds) == 404)
+      } finally hilos.shutdownNow()
+    }
+  }
+
+  test("adjuntar bloquea los registros hasta terminar: no quedan vínculos a algo que se borra a la vez") {
+    val r = alMismoTiempo((0 until 20).flatMap { n =>
+      sql(s"INSERT INTO campana VALUES (${9200 + n}, 'Carrera')")
+      val t = nueva(s"Carrera de borrado $n")
+      Seq(() => Try(repo.adjuntar(t, Seq(VinculoTarea("campana", 9200 + n)), admin, Nil)), () => Try { sql(s"DELETE FROM campana WHERE id = ${9200 + n}"); null: Tarea })
+    })
+    assert(r.flatMap(_.failed.toOption).forall { case e: TareaError => e.status == 404; case _ => false }, r.mkString("; "))
+    Using.resource(conectar()) { c =>
+      sql("INSERT INTO campana VALUES (9300, 'Por borrar')")
+      val t = nueva("Espera el borrado")
+      c.setAutoCommit(false)
+      Using.resource(c.createStatement())(_.execute("DELETE FROM campana WHERE id = 9300"))
+      val hilos = java.util.concurrent.Executors.newSingleThreadExecutor()
+      try {
+        val espera = Future(adjuntar(t, "admin", "campana" -> 9300).status)(ExecutionContext.fromExecutor(hilos))
+        Thread.sleep(500)
+        assert(!espera.isCompleted)
+        c.commit()
+        assert(Await.result(espera, 20.seconds) == 404 && vinculos(ver(t)).isEmpty)
+      } finally hilos.shutdownNow()
+    }
+  }
+
+  test("una lista resuelve los nombres con las mismas consultas, tenga pocas o muchas tareas") {
+    assume(db.nonEmpty, "Define TAREAS_TEST_JDBC_URL con una base desechable.")
+    var consultas = 0
+    val contado = new TareaRepository(() => {
+      val c = conectar()
+      java.lang.reflect.Proxy.newProxyInstance(getClass.getClassLoader, Array(classOf[Connection]), (_, m, args) => {
+        if (m.getName == "prepareStatement") consultas += 1
+        try m.invoke(c, Option(args).getOrElse(Array.empty[AnyRef]): _*) catch { case e: java.lang.reflect.InvocationTargetException => throw e.getCause }
+      }).asInstanceOf[Connection]
+    })
+    (1 to 12).foreach(n => json(crearCon(s"Contada $n", "admin", Seq("ingreso" -> 6, "egreso" -> 7)), 201))
+    def contar(limite: Int) = { consultas = 0; val n = contado.listar(otro, Seq("pendiente"), mias = false, "Contada", "", limite, 0).size; assert(n == limite); consultas }
+    assert(contar(1) == contar(12))
+  }
+
+  test("el MCP adjunta, filtra y quita registros con los permisos de quien llama") {
+    val casos = docena(9400, "nadie@example.test")
+    val mcp = new ServidorMcp(new HerramientasApi(() => OperacionesApi.desde(app.allRoutes), cliente).herramientas)
+    def llamar(herramienta: String, args: JsObject) = mcp.llamar(herramienta, args, ContextoMcp(Some("Bearer miembro"), Some(miembro))).get
+    val t = nueva("Registros por MCP", "miembro")
+    def adjuntarMcp(vs: Ref*) = llamar("modificar_api", Json.obj("metodo" -> "POST", "ruta" -> s"/api/tareas/$t/vinculos", "cuerpo" -> Json.obj("vinculos" -> refs(vs))))
+    val negado = adjuntarMcp("ingreso" -> 6, casos.head._1 -> 9400)
+    assert((negado \ "isError").as[Boolean] && negado.toString.contains("403") && !negado.toString.contains("Reservado") && vinculos(ver(t)).isEmpty)
+    val hecho = adjuntarMcp("ingreso" -> 9400, "egreso" -> 7)
+    assert(!(hecho \ "isError").as[Boolean] && hecho.toString.contains("Reservado"), hecho)
+    assert(llamar("consultar_api", Json.obj("ruta" -> "/api/tareas", "query" -> Json.obj("vinculoTipo" -> "ingreso", "vinculoId" -> "9400"))).toString.contains("Registros por MCP"))
+    val quitado = llamar("modificar_api", Json.obj("metodo" -> "DELETE", "ruta" -> s"/api/tareas/$t/vinculos/ingreso/9400"))
+    assert(!(quitado \ "isError").as[Boolean] && pares(ver(t)) == List("egreso" -> 7), quitado)
+  }
+
+  test("con el filtro real, un miembro quita un registro pero no elimina la tarea, y alguien sin el grupo no hace nada") {
+    assume(db.nonEmpty, "Define TAREAS_TEST_JDBC_URL con una base desechable.")
+    assume(Autenticacion.modo == "enforce", "solo aplica con AUTH_MODE=enforce")
+    val externo = UsuarioSesion("uid-miembro", "externo", "Externo", miembro.email, Set("otro"))
+    val conFiltro = new cask.Main {
+      val allRoutes = Seq(new TareasRoutes(repo, () => responsables, id => responsables.find(_.id == id)))
+      override def mainDecorators = Seq(new FiltroAutenticacion(_ => AccesosUsuario(),
+        _.flatMap(h => (cuentas + ("externo" -> externo)).get(h.stripPrefix("Bearer "))).toRight("Falta iniciar sesión")))
+    }
+    val otroServidor = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(conFiltro.defaultHandler).build()
+    otroServidor.start()
+    try {
+      val api = new ClienteApiHttp(s"http://127.0.0.1:${otroServidor.getListenerInfo.get(0).getAddress.asInstanceOf[InetSocketAddress].getPort}")
+      def borrar(ruta: String, actor: Option[String]) = api.enviar(PeticionApi("DELETE", s"/api/tareas/$ruta", Nil, None, autorizacion = actor.map(a => s"Bearer $a"))).status
+      val t = id(json(crearCon("Con filtro", "miembro", Seq("ingreso" -> 6)), 201))
+      assert(borrar(s"$t/vinculos/ingreso/6", None) == 401 && borrar(s"$t/vinculos/ingreso/6", Some("externo")) == 403)
+      assert(borrar(s"$t/vinculos/ingreso/6", Some("otro")) == 403 && pares(ver(t)) == List("ingreso" -> 6))
+      assert(borrar(s"$t/vinculos/ingreso/6", Some("miembro")) == 200 && vinculos(ver(t)).isEmpty)
+      assert(borrar(t.toString, Some("miembro")) == 403 && borrar(t.toString, Some("externo")) == 403 && borrar(t.toString, Some("admin")) == 200)
+    } finally { otroServidor.stop(); conFiltro.executionContext.shutdown() }
   }
 }

@@ -6,20 +6,28 @@ import scala.util.Try
 
 case class VinculoTarea(tipo: String, id: Int)
 case class DestinoTarea(id: Int, nombre: String, ruta: String)
+/** `destino` es None si quien consulta no tiene acceso al registro o si ya no existe, sin distinguir cuál. */
+case class VinculoDetalle(vinculo: VinculoTarea, destino: Option[DestinoTarea])
 case class ResponsableTarea(id: Int, nombre: String, sub: String, esAdmin: Boolean, email: String = "")
 case class CrearTarea(descripcion: String, responsableId: Option[Int], vinculo: Option[VinculoTarea],
-                      prioridad: Option[String] = None, fechaLimite: Option[LocalDate] = None, sinResponsable: Option[Boolean] = None)
+                      prioridad: Option[String] = None, fechaLimite: Option[LocalDate] = None, sinResponsable: Option[Boolean] = None,
+                      vinculos: Option[Seq[VinculoTarea]] = None) {
+  def registros: Seq[VinculoTarea] = (vinculo ++ vinculos.getOrElse(Nil)).toSeq.distinct
+}
+case class AdjuntarRegistros(vinculos: Seq[VinculoTarea])
 case class EditarTarea(descripcion: String, prioridad: String, fechaLimite: Option[LocalDate], version: Int)
 case class AsignarTarea(responsableId: Option[Int], version: Int, sinResponsable: Option[Boolean] = None)
 case class CambiarEstadoTarea(estado: String, version: Int)
 case class MoverTarea(estado: String, version: Int, antesDe: Option[Int], despuesDe: Option[Int])
-case class EventoTarea(accion: String, actorNombre: String, fecha: Instant)
+case class EventoTarea(accion: String, actorNombre: String, fecha: Instant, vinculos: Seq[VinculoTarea] = Nil)
 case class RegistroTiempo(usuarioNombre: String, inicio: Instant, fin: Option[Instant], segundos: Long)
 /** Suma de los temporizadores de una tarea; `mio` indica si corre el de quien consulta. */
 case class TiempoTarea(segundos: Long = 0, activos: Int = 0, mio: Boolean = false)
 case class Tarea(id: Int, descripcion: String, responsableSub: Option[String], responsableNombre: Option[String], creadorSub: String,
-                 estado: String, vinculo: Option[VinculoTarea], version: Int, creadaEn: Instant,
-                 prioridad: String, fechaLimite: Option[LocalDate], tiempo: TiempoTarea = TiempoTarea())
+                 estado: String, version: Int, creadaEn: Instant,
+                 prioridad: String, fechaLimite: Option[LocalDate], tiempo: TiempoTarea = TiempoTarea(), vinculos: Seq[VinculoDetalle] = Nil) {
+  def vinculo: Option[VinculoTarea] = vinculos.headOption.map(_.vinculo)
+}
 case class TareaError(status: Int, override val getMessage: String) extends RuntimeException(getMessage)
 
 object EstadoTarea {
@@ -50,6 +58,7 @@ object TareasJson {
   implicit val vinculoFormat: OFormat[VinculoTarea] = Json.format[VinculoTarea]
   implicit val destinoWrites: OWrites[DestinoTarea] = Json.writes[DestinoTarea]
   implicit val crearReads: Reads[CrearTarea] = Json.reads[CrearTarea]
+  implicit val adjuntarReads: Reads[AdjuntarRegistros] = Json.reads[AdjuntarRegistros]
   implicit val editarReads: Reads[EditarTarea] = Json.reads[EditarTarea]
   implicit val asignarReads: Reads[AsignarTarea] = Json.reads[AsignarTarea]
   implicit val estadoReads: Reads[CambiarEstadoTarea] = Json.reads[CambiarEstadoTarea]
