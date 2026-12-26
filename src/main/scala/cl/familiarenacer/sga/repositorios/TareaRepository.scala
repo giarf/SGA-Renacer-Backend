@@ -36,17 +36,19 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
              limite: Int, offset: Int): List[Tarea] = connection { c =>
     val tipos = DestinosTarea.visibles(actor).map(_.clave)
     val alcance = if (actor.esAdmin) "" else s"AND (vinculo_tipo IS DISTINCT FROM 'solicitud' OR vinculo_id IN (${DestinosTarea.solicitudesPropias}))"
+    val (visibles, argsVisibles) = DestinosTarea.tareasVisibles(c, actor)
     val args = Seq(c.createArrayOf("text", tipos.toArray[AnyRef]), c.createArrayOf("text", estados.toArray[AnyRef]),
-      mias, actor.sub, texto, texto, texto, responsable, responsable) ++ Option.when(!actor.esAdmin)(actor.email) ++ Seq(limite, offset)
+      mias, actor.sub, texto, texto, texto, responsable, responsable) ++ Option.when(!actor.esAdmin)(actor.email) ++ argsVisibles ++ Seq(limite, offset)
     query(c, s"""SELECT * FROM tarea WHERE (vinculo_tipo IS NULL OR vinculo_tipo = ANY(?))
       AND estado = ANY(?) AND (NOT ? OR responsable_sub = ?)
       AND (strpos(lower(descripcion), lower(?)) > 0 OR id::text = ? OR ? = '')
       AND (strpos(lower(responsable_nombre), lower(?)) > 0 OR ? = '')
-      $alcance ORDER BY id DESC LIMIT ? OFFSET ?""", args: _*)(tarea)
+      $alcance$visibles ORDER BY id DESC LIMIT ? OFFSET ?""", args: _*)(tarea)
   }
 
   private def leer(c: Connection, id: Int, actor: UsuarioSesion, bloquear: Boolean = false): Tarea = {
-    val fila = query(c, s"SELECT * FROM tarea WHERE id = ?${if (bloquear) " FOR UPDATE" else ""}", id)(tarea)
+    val (visibles, args) = DestinosTarea.tareasVisibles(c, actor)
+    val fila = query(c, s"SELECT * FROM tarea WHERE id = ?$visibles${if (bloquear) " FOR UPDATE" else ""}", (id +: args): _*)(tarea)
       .headOption.getOrElse(throw TareaError(404, "La tarea no existe."))
     fila.vinculo.foreach { v =>
       val tipo = DestinosTarea.exigir(v.tipo, actor)
@@ -68,7 +70,7 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
 
   def resolver(id: Int, actor: UsuarioSesion): DestinoTarea = connection { c =>
     val vinculo = leer(c, id, actor).vinculo.getOrElse(throw TareaError(404, "Esta tarea no tiene un registro vinculado."))
-    DestinosTarea.resolver(c, DestinosTarea.exigir(vinculo.tipo, actor), vinculo.id, actor.esAdmin, actor.email)
+    DestinosTarea.resolver(c, DestinosTarea.exigir(vinculo.tipo, actor), vinculo.id, actor.esAdmin, actor.email, accesos = actor.accesos)
   }
 
   private def verificarResponsable(c: Connection, vinculo: Option[VinculoTarea], responsable: ResponsableTarea, actor: UsuarioSesion): Unit =
@@ -86,7 +88,7 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
     val descripcion = body.descripcion.trim
     if (descripcion.isEmpty || descripcion.length > 2000) throw TareaError(400, "Escribe una descripción de 1 a 2000 caracteres.")
     transaction { c =>
-      body.vinculo.foreach(v => DestinosTarea.resolver(c, DestinosTarea.exigir(v.tipo, actor), v.id, actor.esAdmin, actor.email, bloquear = true))
+      body.vinculo.foreach(v => DestinosTarea.resolver(c, DestinosTarea.exigir(v.tipo, actor), v.id, actor.esAdmin, actor.email, bloquear = true, accesos = actor.accesos))
       verificarResponsable(c, body.vinculo, responsable, actor)
       val creada = query(c, """INSERT INTO tarea(descripcion, responsable_sub, responsable_nombre, creador_sub, vinculo_tipo, vinculo_id)
         VALUES (?, ?, ?, ?, ?, ?) RETURNING *""", descripcion, responsable.sub, responsable.nombre, actor.sub,

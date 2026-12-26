@@ -172,11 +172,11 @@ object OperacionesApi {
       Json.obj("valor" -> true, "version" -> 0)),
 
     // Tareas
-    "GET /api/tareas" -> d("Lista tareas de los módulos a los que tienes acceso. Query: estado (pendiente,en_curso,lista_para_verificar,cerrada), mias, q (descripción o ID), responsable (nombre), limite y offset."),
+    "GET /api/tareas" -> d("Lista tareas de los módulos a los que tienes acceso; las ligadas a un evento o campaña, solo si lo tienes compartido, la creaste o eres responsable. Query: estado (pendiente,en_curso,lista_para_verificar,cerrada), mias, q (descripción o ID), responsable (nombre), limite y offset."),
     "GET /api/tareas/:id" -> d("Detalle, transiciones disponibles, versión e historial de una tarea."),
     "GET /api/tareas/:id/destino" -> d("Resuelve el registro vinculado a la tarea si existe y tienes acceso."),
     "GET /api/tareas/tipos" -> d("Tipos de registros que puedes vincular a una tarea."),
-    "GET /api/tareas/destinos" -> d("Busca registros para vincular. Query: tipo (de /api/tareas/tipos), q (nombre o ID)."),
+    "GET /api/tareas/destinos" -> d("Busca registros para vincular, solo de los eventos y campañas que puedes ver. Query: tipo (de /api/tareas/tipos), q (nombre o ID)."),
     "GET /api/tareas/responsables" -> d("Miembros activos a los que puedes asignar tareas. Si es para ti, usa responsableId null."),
     "POST /api/tareas" -> d("Crea una tarea pendiente. responsableId null = para ti; vinculo null = tarea general. Describe la acción sin copiar datos personales; se corrigen en su ficha.",
       Json.obj("descripcion" -> "Verificar la entrega", "responsableId" -> JsNull, "vinculo" -> Json.obj("tipo" -> "campana", "id" -> 3))),
