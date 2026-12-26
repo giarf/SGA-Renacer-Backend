@@ -1089,7 +1089,9 @@ Pruebas: `CampanasIntegrationSpec` (`CAMPANAS_TEST_JDBC_URL`), `AsistenciaIntegr
 - Cada persona tiene como máximo un temporizador activo: iniciar otro detiene el anterior. Cerrar una tarea detiene todos los suyos y reasignarla, el del responsable anterior.
 - Cada tarea trae `vinculos: [{ tipo, id, nombre, ruta, disponible, puedeQuitar }]` en el orden en que se adjuntaron (hasta 200) y `vinculo`, el primero, por compatibilidad. Si quien consulta no tiene acceso al registro, o ya no existe, `disponible` es false y `nombre` y `ruta` son null, sin distinguir el caso.
 - Adjuntar y quitar exigen poder editar la tarea y que esté abierta. No piden `version` ni la suben, y quedan en el historial (`registros_adjuntados` y `registros_quitados`, con sus `vinculos`).
-- Tablas `tarea`, `tarea_vinculo`, `tarea_evento` y `tarea_tiempo` (`tareas.sql`, se crean y actualizan al arrancar). `tarea.vinculo_tipo` y `vinculo_id` repiten el primer vínculo, y un trigger copia a `tarea_vinculo` el de las tareas que inserte una versión anterior del backend.
+- En el `historial`, cada evento trae `vinculos: [{ tipo, id }]` y `vinculosOcultos`. A quien no es administrador se le omiten los registros que ya no están en la tarea y a los que no tiene acceso o que se borraron, sin distinguir el caso; `vinculosOcultos` dice cuántos (0 si no hay).
+- Tablas `tarea`, `tarea_vinculo`, `tarea_evento` y `tarea_tiempo` (`tareas.sql`, se crean y actualizan al arrancar). Un trigger copia a `tarea_vinculo` el de las tareas que inserte una versión anterior del backend.
+- `tarea.vinculo_tipo` y `vinculo_id` son solo para esa versión anterior, que mira un registro por tarea: guardan el más restrictivo (personas, instituciones, familias, catálogo y cuentas; luego solicitudes; luego campañas, eventos y sus registros; al final ingresos y egresos; a igualdad, el primero adjuntado). Así no muestra de más al convivir o volver atrás. Límite aceptado: con dos registros restrictivos distintos, por ejemplo dos campañas, solo mira uno. También puede ocultar la tarea a quien la creó o a su responsable si hay un registro de sección o una solicitud ajena.
 
 #### Quién ve una tarea
 
@@ -1098,7 +1100,7 @@ Pruebas: `CampanasIntegrationSpec` (`CAMPANAS_TEST_JDBC_URL`), `AsistenciaIntegr
 - Acceso a un registro: campañas, eventos y sus registros, si se tienen compartidos; solicitudes, solo las propias (por correo); ingresos y egresos, cualquier miembro; personas, instituciones, familias, ítems de catálogo y cuentas, con la sección compartida. Un registro borrado no da acceso, salvo el de un ingreso o egreso, que no afecta quién ve la tarea.
 - Ver la tarea no da acceso al registro. Para buscar, adjuntar, abrir o filtrar por un registro hay que tener acceso a él. Si no se pueden leer los accesos compartidos, eso responde `503` en los tipos que dependen de ellos, y esos registros aparecen como no disponibles.
 - Quitar un registro puede abrir la tarea a más personas: solo lo quita quien tiene acceso a él, o administración.
-- El responsable debe poder ver las solicitudes vinculadas y, si hay personas, instituciones, familias, ítems o cuentas, ser administrador, salvo que sea quien llama y tenga la sección. Se revisa al crear, asignar y adjuntar (`400`).
+- El responsable debe poder ver las solicitudes vinculadas y, si hay personas, instituciones, familias, ítems o cuentas, ser administrador, salvo que sea quien llama y tenga la sección. Al crear y asignar se revisan todos los registros; al adjuntar, solo los nuevos (`400`).
 
 Pruebas: `TareasIntegrationSpec`, con una base desechable en `TAREAS_TEST_JDBC_URL`.
 

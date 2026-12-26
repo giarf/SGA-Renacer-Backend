@@ -688,7 +688,9 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     enviar("POST", "", actor, body = Some(Json.obj("descripcion" -> desc, "vinculos" -> refs(vs)) ++ campos))
   private def oculto(v: JsObject) = (v \ "nombre").get == JsNull && (v \ "ruta").get == JsNull && !(v \ "disponible").as[Boolean] && !(v \ "puedeQuitar").as[Boolean]
   private def columnas(id: Int) = numero(s"""SELECT count(*) FROM tarea t WHERE id = $id AND concat_ws(' ', vinculo_tipo, vinculo_id) =
-    COALESCE((SELECT concat_ws(' ', tipo, registro_id) FROM tarea_vinculo WHERE tarea_id = t.id ORDER BY orden LIMIT 1), '')""") == 1
+    COALESCE((SELECT concat_ws(' ', tipo, registro_id) FROM tarea_vinculo WHERE tarea_id = t.id ORDER BY
+      CASE WHEN tipo IN ('ingreso', 'egreso') THEN 3 WHEN tipo = 'solicitud' THEN 1
+        WHEN tipo IN ('campana', 'participante_campana', 'evento_asistencia', 'registro_asistencia') THEN 2 ELSE 0 END, orden LIMIT 1), '')""") == 1
 
   /** Un registro propio de cada tipo, llamado «Reservado», y los accesos con que un miembro llega a él. La solicitud es de `correo`. */
   private def docena(base: Int, correo: String): Seq[(String, Int, AccesosUsuario)] = {
@@ -1062,5 +1064,86 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       assert(borrar(s"$t/vinculos/ingreso/6", Some("miembro")) == 200 && vinculos(ver(t)).isEmpty)
       assert(borrar(t.toString, Some("miembro")) == 403 && borrar(t.toString, Some("externo")) == 403 && borrar(t.toString, Some("admin")) == 200)
     } finally { otroServidor.stop(); conFiltro.executionContext.shutdown() }
+  }
+
+  test("las columnas antiguas guardan el registro más restrictivo, sin cambiar el orden ni `vinculo`") {
+    val casos = docena(10000, otro.email).map { case (tipo, r, _) => tipo -> r }
+    def antiguas(t: Int) = Using.resource(conectar())(c => Using.resource(c.createStatement()) { s =>
+      val rs = s.executeQuery(s"SELECT vinculo_tipo, vinculo_id FROM tarea WHERE id = $t"); rs.next(); Option(rs.getString(1)).map(_ -> rs.getInt(2))
+    })
+    // Lo que el backend anterior muestra a un miembro sin nada compartido ni solicitudes propias.
+    def visibleAntes(t: Int) = antiguas(t).forall(v => libres(v._1))
+    def nivel(tipo: String) = if (deSeccion(tipo)) 0 else if (tipo == "solicitud") 1 else if (libres(tipo)) 3 else 2
+    for (a <- casos; b <- casos if a != b) {
+      val esperado = if (nivel(b._1) < nivel(a._1)) b else a
+      val creada = json(crearCon("Restrictivo", "admin", Seq(a, b)), 201)
+      val t = id(creada)
+      assert(pares(creada) == List(a, b) && (creada \ "vinculo" \ "tipo").as[String] == a._1 && antiguas(t).contains(esperado), s"$a $b")
+      assert(visibleAntes(t) == (enviar("GET", s"/$t", "miembro").status == 200), s"$a $b")
+      val adjuntada = id(json(crearCon("Restrictivo", "admin", Seq(a)), 201))
+      val vista = json(adjuntar(adjuntada, "admin", b))
+      assert(pares(vista) == List(a, b) && (vista \ "vinculo" \ "tipo").as[String] == a._1 && antiguas(adjuntada).contains(esperado))
+      // Al quitar el que estaba en las columnas pasan al otro, y arrancar otra vez no revive nada.
+      json(quitar(t, "admin", esperado))
+      assert(antiguas(t).contains(if (esperado == a) b else a))
+    }
+    val t = id(json(crearCon("Restrictivo", "admin", Seq("ingreso" -> 6, "campana" -> 10000, "persona" -> 10000)), 201))
+    json(quitar(t, "admin", "persona" -> 10000))
+    repo.asegurarEsquema()
+    assert(pares(ver(t)) == List("ingreso" -> 6, "campana" -> 10000) && antiguas(t).contains("campana" -> 10000))
+    json(quitar(t, "admin", "campana" -> 10000)); json(quitar(t, "admin", "ingreso" -> 6))
+    repo.asegurarEsquema()
+    assert(antiguas(t).isEmpty && vinculos(ver(t)).isEmpty)
+  }
+
+  test("el historial omite los registros quitados sin acceso o borrados y dice cuántos") {
+    def eventos(t: Int, actor: String) = (ver(t, actor) \ "historial").as[List[JsObject]].map(e => (pares(e), (e \ "vinculosOcultos").as[Int]))
+    // El caso del informe: persona y campaña quitadas por administración dejan la tarea a la vista de todos.
+    for ((tipo, r, acceso) <- docena(11000, otro.email) if !libres(tipo)) {
+      val ref = tipo -> r
+      val t = id(json(crearCon("Historial de quitados", "admin", Seq(ref, "ingreso" -> 6)), 201))
+      assert(enviar("GET", s"/$t", "miembro").status == 404)
+      json(quitar(t, "admin", ref))
+      val sinAcceso = eventos(t, "miembro")
+      assert(sinAcceso == List((List("ingreso" -> 6), 1), (Nil, 1)), tipo)
+      assert(!ver(t, "miembro").toString.contains(tipo) && !ver(t, "miembro").toString.contains(r.toString), tipo)
+      val completo = List((List(ref, "ingreso" -> 6), 0), (List(ref), 0))
+      assert(eventos(t, "admin") == completo && conAccesos("otro" -> acceso)(eventos(t, "otro")) == completo, tipo)
+      conAccesos("miembro" -> AccesosUsuario.noDisponibles)(assert(eventos(t, "miembro") == sinAcceso, tipo))
+    }
+    // Quien la creó ve los que siguen en la tarea, aunque no tenga acceso, y deja de verlos al quitarlos.
+    val propia = nueva("Historial propio", "miembro")
+    json(enviar("PUT", s"/$propia/responsable", "miembro", body = Some(Json.obj("responsableId" -> 3, "version" -> 1))))
+    json(adjuntar(propia, "admin", "persona" -> 11000, "campana" -> 11000))
+    assert(eventos(propia, "miembro").last == ((List("persona" -> 11000, "campana" -> 11000), 0)))
+    json(quitar(propia, "admin", "persona" -> 11000))
+    assert(eventos(propia, "miembro") == List((Nil, 0), (Nil, 0), (List("campana" -> 11000), 1), (Nil, 1)))
+    // Borrado y sin acceso son iguales, también en ingresos.
+    sql("INSERT INTO ingreso_recurso VALUES (11001, 'Compra', CURRENT_DATE, 1)")
+    val conBorrado = id(json(crearCon("Historial borrado", "miembro", Seq("ingreso" -> 11001)), 201))
+    sql("DELETE FROM ingreso_recurso WHERE id = 11001")
+    assert(eventos(conBorrado, "miembro") == List((List("ingreso" -> 11001), 0)))
+    json(quitar(conBorrado, "admin", "ingreso" -> 11001))
+    assert(eventos(conBorrado, "miembro") == List((Nil, 1), (Nil, 1)) && eventos(conBorrado, "admin").map(_._2) == List(0, 0))
+  }
+
+  test("al adjuntar, el responsable se valida solo contra los registros nuevos") {
+    docena(12000, "nadie@example.test")
+    val seccion = AccesosUsuario(secciones = Set(TipoAcceso.Entidades))
+    val t = conAccesos("miembro" -> seccion)(id(json(crearCon("Sección que vence", "miembro", Seq("persona" -> 12000)), 201)))
+    // La sección ya no está compartida: no puede quitar la persona, pero sí adjuntar lo que ve cualquier miembro.
+    json(adjuntar(t, "miembro", "egreso" -> 7))
+    assert(quitar(t, "miembro", "persona" -> 12000).status == 403 && adjuntar(t, "miembro", "institucion" -> 12000).status == 403)
+    // Adjunta administración, con el directorio caído: solo se consulta si un registro nuevo lo necesita.
+    directorio = () => throw new cl.familiarenacer.sga.usuarios.AuthentikError(502, "sin directorio")
+    try {
+      json(adjuntar(t, "admin", "ingreso" -> 6, "persona" -> 12000))
+      assert(adjuntar(t, "admin", "institucion" -> 12000).status == 503)
+    } finally directorio = () => responsables
+    assert(adjuntar(t, "admin", "institucion" -> 12000).status == 400 && adjuntar(t, "admin", "solicitud" -> 12000).status == 400)
+    json(adjuntar(t, "admin", "solicitud" -> 4))
+    assert(pares(ver(t)) == List("persona" -> 12000, "egreso" -> 7, "ingreso" -> 6, "solicitud" -> 4))
+    // Reasignar sigue validando todos.
+    assert(enviar("PUT", s"/$t/responsable", body = Some(Json.obj("responsableId" -> 2, "version" -> 1))).status == 400)
   }
 }

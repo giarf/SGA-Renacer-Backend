@@ -304,7 +304,8 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
       .headOption.getOrElse(throw CampanaError(404, "La columna ya no existe."))
     if (actual._1 != "select") throw CampanaError(400, "Esta columna no es de selección única.")
     if (actual._2 != body.version) conflict()
-    val usados = query(c, "SELECT DISTINCT valor FROM campana_valor WHERE campana_id = ? AND columna_id = ?", id, columnaId)(rs => Json.parse(rs.getString(1)).asOpt[String]).flatten
+    val usados = query(c, """SELECT valor FROM campana_valor WHERE campana_id = ? AND columna_id = ?
+      UNION SELECT valor FROM campana_valor_padrino WHERE campana_id = ? AND columna_id = ?""", id, columnaId, id, columnaId)(rs => Json.parse(rs.getString(1)).asOpt[String]).flatten
     if (!usados.toSet.subsetOf(opciones.map(_.id).toSet))
       throw CampanaError(409, "No puedes quitar una opción en uso. Cambia primero las celdas que la tienen asignada.")
     execute(c, "UPDATE campana_columna SET opciones = ?::jsonb, version = version + 1 WHERE campana_id = ? AND id = ?", Json.stringify(Json.toJson(opciones)), id, columnaId)

@@ -66,8 +66,10 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
 
   private def vinculosDe(c: Connection, id: Int): List[VinculoTarea] = vinculosDe(c, Seq(id)).getOrElse(id, Nil)
 
-  def detalle(id: Int, actor: UsuarioSesion): (Tarea, List[EventoTarea], List[RegistroTiempo]) = connection { c =>
-    val fila = leer(c, id, actor)
+  def detalle(id: Int, actor: UsuarioSesion): (Tarea, List[EventoTarea], List[RegistroTiempo]) = transaction { c =>
+    // Una sola foto: si se adjunta algo entre una consulta y otra, no sale en una tarea que ya se dio por visible.
+    c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ)
+    val fila = completar(c, leer(c, id, actor), actor)
     val eventos = query(c, "SELECT accion, actor_nombre, fecha, vinculos FROM tarea_evento WHERE tarea_id = ? ORDER BY id", id) { rs =>
       EventoTarea(rs.getString(1), rs.getString(2), rs.getObject(3, classOf[OffsetDateTime]).toInstant,
         Json.parse(rs.getString(4)).as[Seq[VinculoTarea]])
@@ -77,8 +79,21 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
       RegistroTiempo(rs.getString(1), rs.getObject(2, classOf[OffsetDateTime]).toInstant,
         Option(rs.getObject(3, classOf[OffsetDateTime])).map(_.toInstant), rs.getLong(4))
     }
-    (completar(c, fila, actor), eventos, tiempos)
+    (fila, sinAjenos(c, fila, eventos, actor), tiempos)
   }
+
+  /** De lo que ya no está en la tarea, solo administración ve registros a los que no tiene acceso o que se borraron. */
+  private def sinAjenos(c: Connection, fila: Tarea, eventos: List[EventoTarea], actor: UsuarioSesion): List[EventoTarea] =
+    if (actor.esAdmin) eventos
+    else {
+      val actuales = fila.vinculos.map(_.vinculo).toSet
+      val anteriores = eventos.flatMap(_.vinculos).distinct.filterNot(actuales)
+      val visibles = actuales ++ DestinosTarea.accesibles(c, anteriores, actor).keySet
+      eventos.map { e =>
+        val (vistos, ajenos) = e.vinculos.partition(visibles)
+        e.copy(vinculos = vistos, vinculosOcultos = ajenos.size)
+      }
+    }
 
   def buscar(tipo: String, texto: String, actor: UsuarioSesion): List[DestinoTarea] =
     connection(c => DestinosTarea.buscar(c, DestinosTarea.exigir(tipo, actor), texto, actor))
@@ -107,10 +122,10 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
       DestinosTarea.resolver(c, registros, actor, bloquear = true)
       responsable.foreach(DestinosTarea.verificarResponsable(c, registros, _, actor))
       bloquearOrden(c)
-      val creada = query(c, """INSERT INTO tarea(descripcion, responsable_sub, responsable_nombre, creador_sub, vinculo_tipo, vinculo_id,
-        prioridad, fecha_limite, posicion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""", descripcion, responsable.map(_.sub).orNull, responsable.map(_.nombre).orNull, actor.sub,
-        registros.headOption.map(_.tipo).orNull, registros.headOption.map(v => Int.box(v.id)).orNull,
+      val creada = query(c, """INSERT INTO tarea(descripcion, responsable_sub, responsable_nombre, creador_sub,
+        prioridad, fecha_limite, posicion) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *""", descripcion, responsable.map(_.sub).orNull, responsable.map(_.nombre).orNull, actor.sub,
         prioridad, body.fechaLimite.orNull, arriba(c, EstadoTarea.pendiente))(tarea).head
+      // Sin las columnas antiguas en el INSERT, el trigger no actúa y se conserva el orden pedido.
       vincular(c, creada.id, registros)
       registrar(c, creada.id, "creada", actor, registros)
       completar(c, creada, actor)
@@ -162,20 +177,19 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
       val fila = leerModificable(c, id, actor)
       val actuales = vinculosDe(c, id)
       val nuevos = pedidos.distinct.filterNot(actuales.contains)
-      val todos = actuales ++ nuevos
       if (nuevos.isEmpty) Some(completar(c, fila, actor))
       else {
-        if (todos.size > maximoRegistros) throw demasiados
+        if (actuales.size + nuevos.size > maximoRegistros) throw demasiados
         DestinosTarea.resolver(c, nuevos, actor, bloquear = true)
-        val ajeno = fila.responsableSub.filter(sub => sub != actor.sub && todos.exists(DestinosTarea.dependeDelResponsable))
+        val ajeno = fila.responsableSub.filter(sub => sub != actor.sub && nuevos.exists(DestinosTarea.dependeDelResponsable))
         if (ajeno.nonEmpty && miembros.isEmpty) None
         else {
           val responsable = if (fila.responsableSub.contains(actor.sub)) Some(TareaRepository.responsable(actor))
             else ajeno.map(sub => miembros.toSeq.flatten.find(_.sub == sub)
               .getOrElse(throw TareaError(400, "El responsable ya no es un miembro activo del SGA. Reasigna la tarea antes de adjuntar.")))
-          responsable.foreach(DestinosTarea.verificarResponsable(c, todos, _, actor))
+          // Los que ya estaban no se revisan: pudo cambiar un acceso y eso no impide adjuntar otra cosa.
+          responsable.foreach(DestinosTarea.verificarResponsable(c, nuevos, _, actor))
           vincular(c, id, nuevos)
-          repetirPrimero(c, id)
           registrar(c, id, "registros_adjuntados", actor, nuevos)
           Some(completar(c, fila, actor))
         }
@@ -193,7 +207,7 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
       throw TareaError(403, "Solo puede quitar este registro quien tiene acceso a él, o un administrador.")
     }
     ejecutar(c, "DELETE FROM tarea_vinculo WHERE tarea_id = ? AND tipo = ? AND registro_id = ?", id, vinculo.tipo, vinculo.id)
-    repetirPrimero(c, id)
+    actualizarColumnas(c, id)
     registrar(c, id, "registros_quitados", actor, Seq(vinculo))
     completar(c, fila, actor)
   }
@@ -205,16 +219,18 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
     fila
   }
 
-  private def vincular(c: Connection, id: Int, vinculos: Seq[VinculoTarea]): Unit =
-    // Al crear, el trigger de `tarea` ya agregó el primero.
+  private def vincular(c: Connection, id: Int, vinculos: Seq[VinculoTarea]): Unit = if (vinculos.nonEmpty) {
     ejecutar(c, """INSERT INTO tarea_vinculo(tarea_id, tipo, registro_id) SELECT ?, v.tipo, v.id
-      FROM unnest(?::text[], ?::integer[]) WITH ORDINALITY AS v(tipo, id, n) ORDER BY v.n ON CONFLICT DO NOTHING""",
+      FROM unnest(?::text[], ?::integer[]) WITH ORDINALITY AS v(tipo, id, n) ORDER BY v.n""",
       id, c.createArrayOf("text", vinculos.map(_.tipo).toArray[AnyRef]), c.createArrayOf("integer", vinculos.map(_.id).toArray.map(Int.box)))
+    actualizarColumnas(c, id)
+  }
 
-  /** Las columnas de `tarea` siguen al primer vínculo: las usa un backend anterior y la copia de tareas.sql. */
-  private def repetirPrimero(c: Connection, id: Int): Unit =
-    ejecutar(c, """UPDATE tarea SET (vinculo_tipo, vinculo_id) =
-      (SELECT v.tipo, v.registro_id FROM tarea_vinculo v WHERE v.tarea_id = tarea.id ORDER BY v.orden LIMIT 1) WHERE id = ?""", id)
+  /** Las columnas de `tarea` son para un backend anterior y siempre corresponden a un vínculo vigente, o a ninguno. */
+  private def actualizarColumnas(c: Connection, id: Int): Unit = {
+    val vinculo = DestinosTarea.masRestrictivo(vinculosDe(c, id))
+    ejecutar(c, "UPDATE tarea SET vinculo_tipo = ?, vinculo_id = ? WHERE id = ?", vinculo.map(_.tipo).orNull, vinculo.map(v => Int.box(v.id)).orNull, id)
+  }
 
   def cambiarEstado(id: Int, body: CambiarEstadoTarea, actor: UsuarioSesion): Tarea =
     actualizar(id, body.version, actor, ordena = true)((c, fila) => cambiar(c, fila, body.estado, None, actor))

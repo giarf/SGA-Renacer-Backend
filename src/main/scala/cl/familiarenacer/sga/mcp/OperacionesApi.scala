@@ -177,7 +177,7 @@ object OperacionesApi {
 
     // Tareas
     "GET /api/tareas" -> d("Lista las tareas que creaste, las que tienes a cargo y las demás en que tienes acceso a todos sus registros. Cada una trae vinculos (tipo, id, nombre, ruta, disponible, puedeQuitar); nombre y ruta son null si no tienes acceso al registro o ya no existe. vinculo es el primero. Query: estado (pendiente = por hacer, en_curso, lista_para_verificar, cerrada; varios separados por coma), prioridad (sin_prioridad, baja, media, alta, urgente; varias separadas por coma), orden (reciente, o posicion = el del tablero), mias, q (descripción o ID), responsable (nombre), vinculoTipo y vinculoId juntos (tareas de ese registro), editables=true (abiertas que puedes editar), limite y offset."),
-    "GET /api/tareas/:id" -> d("Detalle, transiciones disponibles, versión, registros vinculados, historial y tiempos registrados de una tarea."),
+    "GET /api/tareas/:id" -> d("Detalle, transiciones disponibles, versión, registros vinculados, historial y tiempos registrados de una tarea. En el historial, vinculos trae los registros de cada cambio y vinculosOcultos cuántos se omiten: los que ya no están en la tarea y no puedes ver o no existen."),
     "GET /api/tareas/:id/destino" -> d("Resuelve el primer registro vinculado a la tarea si existe y tienes acceso. Los demás están en vinculos del detalle."),
     "GET /api/tareas/tipos" -> d("Tipos de registros que puedes vincular a una tarea."),
     "GET /api/tareas/destinos" -> d("Busca registros para vincular, solo entre los que tienes acceso. Query: tipo (de /api/tareas/tipos), q (nombre o ID)."),
@@ -190,7 +190,7 @@ object OperacionesApi {
       Json.obj("descripcion" -> "Verificar la entrega", "prioridad" -> "alta", "fechaLimite" -> "2026-08-15", "version" -> 1)),
     "PUT /api/tareas/:id/responsable" -> d("Reasigna una tarea abierta con su versión actual (responsableId null = para ti; con sinResponsable true queda sin nadie). Solo su responsable, quien la creó o administración.",
       Json.obj("responsableId" -> 12, "version" -> 1)),
-    "POST /api/tareas/:id/vinculos" -> d("Adjunta de 1 a 200 registros a una tarea abierta que puedes editar, todos o ninguno. Debes tener acceso a cada uno; los que ya tenía se ignoran. Quien no tenga acceso a todos los registros deja de ver la tarea, salvo quien la creó, su responsable y administración. No usa version.",
+    "POST /api/tareas/:id/vinculos" -> d("Adjunta de 1 a 200 registros a una tarea abierta que puedes editar, todos o ninguno. Debes tener acceso a cada uno; los que ya tenía se ignoran. Quien no tenga acceso a todos los registros deja de ver la tarea, salvo quien la creó, su responsable y administración. El responsable debe poder ver los que se agregan. No usa version.",
       Json.obj("vinculos" -> Json.arr(Json.obj("tipo" -> "campana", "id" -> 3), Json.obj("tipo" -> "ingreso", "id" -> 25)))),
     "DELETE /api/tareas/:id/vinculos/:tipo/:vinculoId" -> d("Quita un registro de una tarea abierta que puedes editar; el registro no se borra. Solo quien tiene acceso a ese registro o administración, porque puede dejar la tarea a la vista de más personas. Sin cuerpo."),
     "DELETE /api/tareas/:id" -> d("Elimina para siempre una tarea, su historial y sus tiempos, esté abierta o cerrada. Solo administración."),

@@ -132,6 +132,18 @@ object DestinosTarea {
     encontrados
   }
 
+  /**
+   * El que un backend anterior, que solo mira un registro por tarea, debe usar para no mostrarla de más: sección,
+   * solicitud, campaña o evento y, al final, lo que ve cualquier miembro. A igualdad, el primero adjuntado.
+   */
+  private[repositorios] def masRestrictivo(vinculos: Seq[VinculoTarea]): Option[VinculoTarea] =
+    vinculos.minByOption(v => tipos.find(_.clave == v.tipo) match {
+      case Some(t) if t.ligado.nonEmpty => 2
+      case Some(t) if t.clave == "solicitud" => 1
+      case Some(t) if !t.requiereAdmin => 3
+      case _ => 0
+    })
+
   /** Para validar a un responsable hay que saber si es administrador y cuál es su correo. */
   private[repositorios] def dependeDelResponsable(v: VinculoTarea): Boolean = v.tipo == "solicitud" || soloAdmin(v)
   private def soloAdmin(v: VinculoTarea): Boolean = tipos.find(_.clave == v.tipo).forall(_.requiereAdmin)

@@ -84,6 +84,7 @@ Detalles de `modificar_api`:
 - **Registros de una tarea:** `POST /api/tareas/12/vinculos` con `{"vinculos": [{"tipo": "campana", "id": 3}]}` adjunta uno o
   varios (todos o ninguno), `DELETE /api/tareas/12/vinculos/campana/3` quita uno, y `consultar_api` a `/api/tareas` con
   `vinculoTipo` y `vinculoId` lista las tareas de un registro.
+  En el historial del detalle, `vinculosOcultos` dice cuántos registros se omitieron por falta de acceso o porque ya no existen.
 - Los errores de la API vuelven como `isError: true` con el status y el mensaje (`400: El nombre es obligatorio`).
 - **Cambios en conjunto:** `PUT /api/campanas/:id/valores-lote` y `PUT /api/asistencia/eventos/:eventoId/valores-lote` guardan
   varias celdas de una columna, todas o ninguna. Si alguna no se puede, el error trae también cuáles y por qué (hasta 500):

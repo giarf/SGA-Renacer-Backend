@@ -19,7 +19,8 @@ case class EditarTarea(descripcion: String, prioridad: String, fechaLimite: Opti
 case class AsignarTarea(responsableId: Option[Int], version: Int, sinResponsable: Option[Boolean] = None)
 case class CambiarEstadoTarea(estado: String, version: Int)
 case class MoverTarea(estado: String, version: Int, antesDe: Option[Int], despuesDe: Option[Int])
-case class EventoTarea(accion: String, actorNombre: String, fecha: Instant, vinculos: Seq[VinculoTarea] = Nil)
+/** `vinculosOcultos`: cuántos registros se omiten porque quien consulta no tiene acceso a ellos o ya no existen. */
+case class EventoTarea(accion: String, actorNombre: String, fecha: Instant, vinculos: Seq[VinculoTarea] = Nil, vinculosOcultos: Int = 0)
 case class RegistroTiempo(usuarioNombre: String, inicio: Instant, fin: Option[Instant], segundos: Long)
 /** Suma de los temporizadores de una tarea; `mio` indica si corre el de quien consulta. */
 case class TiempoTarea(segundos: Long = 0, activos: Int = 0, mio: Boolean = false)

@@ -347,6 +347,21 @@ class CampanasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(r.guardarCelda(id, row, rating, GuardarCeldaCampana(JsNull, cero.version)).valor == JsNull)
   }
 
+  test("no se puede quitar una opción que solo usa un padrino adicional") {
+    val r = repo; val id = campaign(); val row = r.agregarParticipante(id, RegistrarParticipante(1))
+    r.asignarPadrino(id, row, AsignarPadrino(Some(3), 1)); r.agregarPadrino(id, row, AgregarPadrino(4, 2))
+    val List(si, no, nunca) = List("si", "no", "nunca").map(o => OpcionCampana(o, o))
+    val col = r.agregarColumna(id, CrearColumnaCampana("Confirma", "select", opciones = List(si, no, nunca), porPadrino = true))
+    r.guardarCelda(id, row, col, GuardarCeldaCampana(JsString("si"), 0, Some(1), Some(3)))
+    val adicional = r.guardarCelda(id, row, col, GuardarCeldaCampana(JsString("no"), 0, Some(1), Some(4)))
+    def dejar(version: Int, opciones: OpcionCampana*) = r.configurarOpciones(id, col, ConfigurarOpcionesCampana(opciones.toList, version))
+    assert(intercept[CampanaError](dejar(1, si)).status == 409 && intercept[CampanaError](dejar(1, no)).status == 409)
+    dejar(1, si, no) // la que nadie usa sí se puede quitar
+    r.guardarCelda(id, row, col, GuardarCeldaCampana(JsNull, adicional.version, Some(2), Some(4)))
+    dejar(2, si)
+    assert(r.detalle(id).columnas.find(_.id == col).get.opciones == List(si))
+  }
+
   test("columnas de ficha muestran datos de la persona y no se editan desde la campaña") {
     val r = repo; val id = campaign()
     val row = r.agregarParticipante(id, RegistrarParticipante(1))

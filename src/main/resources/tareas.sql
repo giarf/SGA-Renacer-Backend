@@ -25,7 +25,8 @@ CREATE INDEX IF NOT EXISTS tarea_estado_id_idx ON tarea(estado, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_responsable_estado_idx ON tarea(responsable_sub, estado, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_vinculo_idx ON tarea(vinculo_tipo, vinculo_id);
 
--- Registros de cada tarea. `tarea.vinculo_tipo` y `vinculo_id` repiten siempre el primero (menor `orden`), para un backend anterior.
+-- Registros de cada tarea, en `orden` de adjunción. `tarea.vinculo_tipo` y `vinculo_id` son para un backend anterior, que solo
+-- mira uno: guardan el más restrictivo (ver DestinosTarea.masRestrictivo), para que no muestre la tarea de más.
 CREATE TABLE IF NOT EXISTS tarea_vinculo (
   orden BIGSERIAL PRIMARY KEY,
   tarea_id INTEGER NOT NULL REFERENCES tarea(id) ON DELETE CASCADE,
@@ -43,7 +44,7 @@ END $$;
 DROP TRIGGER IF EXISTS tarea_copiar_vinculo ON tarea;
 CREATE TRIGGER tarea_copiar_vinculo AFTER INSERT ON tarea
   FOR EACH ROW WHEN (NEW.vinculo_tipo IS NOT NULL) EXECUTE FUNCTION tarea_copiar_vinculo();
--- No revive los quitados: al quitar el primero, las columnas pasan al siguiente o a NULL. Con `tarea` bloqueada nadie cambia vínculos entremedio.
+-- No revive los quitados: al quitar uno, las columnas pasan a otro de los que quedan o a NULL. Con `tarea` bloqueada nadie cambia vínculos entremedio.
 INSERT INTO tarea_vinculo(tarea_id, tipo, registro_id)
   SELECT id, vinculo_tipo, vinculo_id FROM tarea WHERE vinculo_tipo IS NOT NULL ORDER BY id
   ON CONFLICT DO NOTHING;
