@@ -125,7 +125,6 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     json(cambiar(primera, "en_curso", 2, "miembro"))
     assert(cambiar(primera, "lista_para_verificar", 2, "miembro").status == 409)
     json(cambiar(primera, "lista_para_verificar", 3, "miembro"))
-    assert(cambiar(primera, "cerrada", 4, "miembro").status == 403)
     json(cambiar(primera, "en_curso", 4, "admin"))
     json(cambiar(primera, "lista_para_verificar", 5, "miembro"))
     json(cambiar(primera, "cerrada", 6, "admin"))
@@ -225,7 +224,7 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
         assert(r.status == 403 && !r.texto.contains("Secret"), r.texto)
       }
       json(cambiar(asignada, "en_curso", 1, "miembro"))
-      assert(enviar("PUT", s"/$asignada/responsable", "miembro", body = Some(Json.obj("responsableId" -> 3, "version" -> 2))).status == 403)
+      assert(enviar("PUT", s"/$asignada/responsable", "otro", body = Some(Json.obj("responsableId" -> 3, "version" -> 2))).status == 404)
       json(enviar("PUT", s"/$propia/responsable", "miembro", body = Some(Json.obj("responsableId" -> 3, "version" -> 1))))
       json(enviar("GET", s"/$propia", "miembro"))
       Using.resource(conectar())(c => Using.resource(c.createStatement())(_.execute(
@@ -387,16 +386,16 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       Json.obj("prioridad" -> JsNull), Json.obj("fechaLimite" -> "15-08-2026"))) assert(editar(t, 2, "miembro", malo).status == 400, malo)
     assert((json(editar(t, 2, cambios = Json.obj("fechaLimite" -> JsNull))) \ "fechaLimite").get == JsNull)
 
-    val asignada = nueva("Asignada sin gestión", responsableId = Some(2))
+    val asignada = nueva("Asignada a un miembro", responsableId = Some(2))
     val vista = ver(asignada, "miembro")
-    assert(!(vista \ "puedeEditar").as[Boolean] && (vista \ "puedeMover").as[Boolean] && (vista \ "puedeTemporizar").as[Boolean])
-    assert(editar(asignada, 1, "miembro").status == 403)
+    assert(Seq("esMia", "puedeEditar", "puedeAsignar", "puedeMover", "puedeTemporizar").forall(p => (vista \ p).as[Boolean]) && !(vista \ "puedeEliminar").as[Boolean])
+    json(editar(asignada, 1, "miembro"))
     val ajena = ver(asignada, "otro")
     assert(Seq("puedeEditar", "puedeMover", "puedeTemporizar").forall(p => !(ajena \ p).as[Boolean]))
-    json(cambiar(asignada, "lista_para_verificar", 1, "admin"))
-    val cerrada = json(cambiar(asignada, "cerrada", 2, "admin"))
+    json(cambiar(asignada, "lista_para_verificar", 2, "miembro"))
+    val cerrada = json(cambiar(asignada, "cerrada", 3, "miembro"))
     assert(Seq("puedeEditar", "puedeMover", "puedeTemporizar").forall(p => !(cerrada \ p).as[Boolean]))
-    assert(editar(asignada, 3).status == 409 && mover(asignada, "cerrada").status == 409 && temporizador(asignada, "iniciar").status == 409)
+    assert(editar(asignada, 4).status == 409 && mover(asignada, "cerrada").status == 409 && temporizador(asignada, "iniciar").status == 409)
   }
 
   test("mover ordena la columna para todos, sin subir la versión salvo que cambie el estado") {
@@ -422,8 +421,41 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(tablero("Orden") == List(d, b))
     assert(mover(b, "cerrada").status == 409 && mover(b, "en_curso", v = Some(1)).status == 409 && mover(b, "otro").status == 400)
     json(mover(a, "lista_para_verificar", actor = "miembro"))
-    assert(mover(a, "cerrada", actor = "miembro").status == 403)
-    json(mover(a, "cerrada"))
+    assert(mover(a, "cerrada", actor = "otro").status == 403)
+    json(mover(a, "cerrada", actor = "miembro"))
+  }
+
+  test("una tarea puede quedar sin responsable y la gestionan quien la creó y administración") {
+    def asignar(id: Int, v: Int, actor: String, campos: JsObject) = enviar("PUT", s"/$id/responsable", actor, body = Some(Json.obj("version" -> v) ++ campos))
+    val nadie = Json.obj("sinResponsable" -> true)
+    val t = json(enviar("POST", "", "miembro", body = Some(Json.obj("descripcion" -> "Sin nadie") ++ nadie)), 201)
+    assert((t \ "responsableNombre").get == JsNull && !(t \ "esMia").as[Boolean] && (t \ "puedeAsignar").as[Boolean])
+    assert(visibles("otro", "q" -> "Sin nadie") == List(id(t)) && visibles("miembro", "q" -> "Sin nadie", "mias" -> "true").isEmpty)
+    assert(visibles("admin", "q" -> "Sin nadie", "responsable" -> "Oper").isEmpty)
+    assert(asignar(id(t), 1, "otro", Json.obj()).status == 403)
+    assert(asignar(id(t), 1, "miembro", nadie ++ Json.obj("responsableId" -> 3)).status == 400)
+    // Un miembro puede encargarla a un administrador.
+    assert((json(asignar(id(t), 1, "miembro", Json.obj("responsableId" -> 3))) \ "responsableNombre").as[String] == admin.nombre)
+    json(asignar(id(t), 2, "admin", Json.obj("responsableId" -> 2)))
+    json(temporizador(id(t), "iniciar", "miembro"))
+    val libre = json(asignar(id(t), 3, "miembro", nadie))
+    assert((libre \ "responsableNombre").get == JsNull && activos(libre) == ((0, false)))
+    assert((json(asignar(id(t), 4, "miembro", nadie)) \ "version").as[Int] == 4)
+    assert(acciones(id(t)) == List("creada", "asignada", "asignada", "desasignada"))
+  }
+
+  test("solo administración elimina tareas, abiertas o cerradas, con su historial y tiempos") {
+    val t = nueva("Por eliminar", "miembro"); val vecina = nueva("Vecina de eliminar")
+    json(temporizador(t, "iniciar", "miembro"))
+    assert(enviar("DELETE", s"/$t", "miembro").status == 403 && !(ver(t, "miembro") \ "puedeEliminar").as[Boolean])
+    json(cambiar(t, "lista_para_verificar", 1, "miembro")); json(cambiar(t, "cerrada", 2, "miembro"))
+    assert((ver(t) \ "puedeEliminar").as[Boolean])
+    json(enviar("DELETE", s"/$t"))
+    assert(enviar("GET", s"/$t").status == 404 && enviar("DELETE", s"/$t").status == 404)
+    assert(numero(s"SELECT (SELECT count(*) FROM tarea_evento WHERE tarea_id = $t) + (SELECT count(*) FROM tarea_tiempo WHERE tarea_id = $t)") == 0)
+    json(enviar("GET", s"/$vecina"))
+    registros(700)
+    assert(enviar("DELETE", s"/${id(json(crear("Oculta", "campana", 700), 201))}", "otro").status == 404)
   }
 
   test("un ancla inválida u oculta responde lo mismo y no cambia nada") {

@@ -8,16 +8,16 @@ case class VinculoTarea(tipo: String, id: Int)
 case class DestinoTarea(id: Int, nombre: String, ruta: String)
 case class ResponsableTarea(id: Int, nombre: String, sub: String, esAdmin: Boolean, email: String = "")
 case class CrearTarea(descripcion: String, responsableId: Option[Int], vinculo: Option[VinculoTarea],
-                      prioridad: Option[String] = None, fechaLimite: Option[LocalDate] = None)
+                      prioridad: Option[String] = None, fechaLimite: Option[LocalDate] = None, sinResponsable: Option[Boolean] = None)
 case class EditarTarea(descripcion: String, prioridad: String, fechaLimite: Option[LocalDate], version: Int)
-case class AsignarTarea(responsableId: Option[Int], version: Int)
+case class AsignarTarea(responsableId: Option[Int], version: Int, sinResponsable: Option[Boolean] = None)
 case class CambiarEstadoTarea(estado: String, version: Int)
 case class MoverTarea(estado: String, version: Int, antesDe: Option[Int], despuesDe: Option[Int])
 case class EventoTarea(accion: String, actorNombre: String, fecha: Instant)
 case class RegistroTiempo(usuarioNombre: String, inicio: Instant, fin: Option[Instant], segundos: Long)
 /** Suma de los temporizadores de una tarea; `mio` indica si corre el de quien consulta. */
 case class TiempoTarea(segundos: Long = 0, activos: Int = 0, mio: Boolean = false)
-case class Tarea(id: Int, descripcion: String, responsableSub: String, responsableNombre: String, creadorSub: String,
+case class Tarea(id: Int, descripcion: String, responsableSub: Option[String], responsableNombre: Option[String], creadorSub: String,
                  estado: String, vinculo: Option[VinculoTarea], version: Int, creadaEn: Instant,
                  prioridad: String, fechaLimite: Option[LocalDate], tiempo: TiempoTarea = TiempoTarea())
 case class TareaError(status: Int, override val getMessage: String) extends RuntimeException(getMessage)
@@ -29,11 +29,10 @@ object EstadoTarea {
   val cerrada = "cerrada"
   val todos: Seq[String] = Seq(pendiente, enCurso, lista, cerrada)
 
-  def siguientes(estado: String, gestiona: Boolean, responsable: Boolean): Seq[String] = estado match {
-    case `pendiente` if gestiona || responsable => Seq(enCurso, lista)
-    case `enCurso` if gestiona || responsable => Seq(pendiente, lista)
-    case `lista` if gestiona => Seq(enCurso, cerrada)
-    case `lista` if responsable => Seq(enCurso)
+  def siguientes(estado: String, participa: Boolean): Seq[String] = estado match {
+    case `pendiente` if participa => Seq(enCurso, lista)
+    case `enCurso` if participa => Seq(pendiente, lista)
+    case `lista` if participa => Seq(enCurso, cerrada)
     case _ => Nil
   }
 }

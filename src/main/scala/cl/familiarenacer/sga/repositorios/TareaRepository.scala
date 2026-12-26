@@ -26,7 +26,7 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
   }
 
   private def tarea(rs: ResultSet): Tarea = Tarea(
-    rs.getInt("id"), rs.getString("descripcion"), rs.getString("responsable_sub"), rs.getString("responsable_nombre"),
+    rs.getInt("id"), rs.getString("descripcion"), Option(rs.getString("responsable_sub")), Option(rs.getString("responsable_nombre")),
     rs.getString("creador_sub"), rs.getString("estado"),
     Option(rs.getString("vinculo_tipo")).map(VinculoTarea(_, rs.getInt("vinculo_id"))),
     rs.getInt("version"), rs.getObject("creada_en", classOf[OffsetDateTime]).toInstant,
@@ -100,15 +100,15 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
   private def prioridadValida(prioridad: String): String =
     if (PrioridadTarea.todas.contains(prioridad)) prioridad else throw TareaError(400, "Prioridad inválida.")
 
-  def crear(body: CrearTarea, actor: UsuarioSesion, responsable: ResponsableTarea): Tarea = {
+  def crear(body: CrearTarea, actor: UsuarioSesion, responsable: Option[ResponsableTarea]): Tarea = {
     val descripcion = descripcionValida(body.descripcion)
     val prioridad = prioridadValida(body.prioridad.getOrElse(PrioridadTarea.ninguna))
     transaction { c =>
       body.vinculo.foreach(v => DestinosTarea.resolver(c, DestinosTarea.exigir(v.tipo, actor), v.id, actor.esAdmin, actor.email, bloquear = true, accesos = actor.accesos))
-      verificarResponsable(c, body.vinculo, responsable, actor)
+      responsable.foreach(verificarResponsable(c, body.vinculo, _, actor))
       bloquearOrden(c)
       val creada = query(c, """INSERT INTO tarea(descripcion, responsable_sub, responsable_nombre, creador_sub, vinculo_tipo, vinculo_id,
-        prioridad, fecha_limite, posicion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""", descripcion, responsable.sub, responsable.nombre, actor.sub,
+        prioridad, fecha_limite, posicion) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *""", descripcion, responsable.map(_.sub).orNull, responsable.map(_.nombre).orNull, actor.sub,
         body.vinculo.map(_.tipo).orNull, body.vinculo.map(v => Int.box(v.id)).orNull,
         prioridad, body.fechaLimite.orNull, arriba(c, EstadoTarea.pendiente))(tarea).head
       registrar(c, creada.id, "creada", actor)
@@ -120,7 +120,7 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
     val descripcion = descripcionValida(body.descripcion)
     val prioridad = prioridadValida(body.prioridad)
     actualizar(id, body.version, actor) { (c, fila) =>
-      if (!gestiona(fila, actor)) throw TareaError(403, "Solo quien creó la tarea o un administrador puede editarla.")
+      if (!participa(fila, actor)) throw TareaError(403, "Solo el responsable, quien creó la tarea o un administrador puede editarla.")
       if (fila.descripcion == descripcion && fila.prioridad == prioridad && fila.fechaLimite == body.fechaLimite) fila
       else {
         val actualizada = query(c, """UPDATE tarea SET descripcion = ?, prioridad = ?, fecha_limite = ?, version = version + 1
@@ -131,21 +131,21 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
     }
   }
 
-  def asignar(id: Int, version: Int, actor: UsuarioSesion, responsable: => ResponsableTarea): Tarea = {
+  def asignar(id: Int, version: Int, actor: UsuarioSesion, responsable: => Option[ResponsableTarea]): Tarea = {
     def autorizar(fila: Tarea): Unit =
-      if (!gestiona(fila, actor)) throw TareaError(403, "Solo quien creó la tarea o un administrador puede reasignarla.")
+      if (!participa(fila, actor)) throw TareaError(403, "Solo el responsable, quien creó la tarea o un administrador puede reasignarla.")
     // El directorio se consulta sin la fila bloqueada: si tarda, no detiene a quienes reordenan el tablero.
     connection(c => autorizar(vigente(leer(c, id, actor), version)))
     val nuevo = responsable
     actualizar(id, version, actor) { (c, fila) =>
       autorizar(fila)
-      verificarResponsable(c, fila.vinculo, nuevo, actor)
-      if (fila.responsableSub == nuevo.sub) fila
+      nuevo.foreach(verificarResponsable(c, fila.vinculo, _, actor))
+      if (fila.responsableSub == nuevo.map(_.sub)) fila
       else {
         val actualizada = query(c, """UPDATE tarea SET responsable_sub = ?, responsable_nombre = ?, version = version + 1
-          WHERE id = ? RETURNING *""", nuevo.sub, nuevo.nombre, id)(tarea).head
-        registrar(c, id, "asignada", actor)
-        detener(c, "tarea_id = ? AND usuario_sub = ?", id, fila.responsableSub)
+          WHERE id = ? RETURNING *""", nuevo.map(_.sub).orNull, nuevo.map(_.nombre).orNull, id)(tarea).head
+        registrar(c, id, if (nuevo.isEmpty) "desasignada" else "asignada", actor)
+        fila.responsableSub.foreach(detener(c, "tarea_id = ? AND usuario_sub = ?", id, _))
         actualizada
       }
     }
@@ -169,10 +169,8 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
   }
 
   private def cambiar(c: Connection, fila: Tarea, estado: String, ancla: Option[Ancla], actor: UsuarioSesion): Tarea = {
-    val puedeGestionar = gestiona(fila, actor)
     if (!participa(fila, actor)) throw TareaError(403, "No puedes cambiar el estado de esta tarea.")
-    if (estado == EstadoTarea.cerrada && !puedeGestionar) throw TareaError(403, "Solo quien creó la tarea o un administrador puede cerrarla.")
-    if (!EstadoTarea.siguientes(fila.estado, puedeGestionar, fila.responsableSub == actor.sub).contains(estado))
+    if (!EstadoTarea.siguientes(fila.estado, participa = true).contains(estado))
       throw TareaError(409, "Ese cambio no está permitido desde el estado actual.")
     exigirAncla(c, ancla, estado, actor)
     colocar(c, fila.id, estado, ancla)
@@ -180,6 +178,12 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
     registrar(c, fila.id, estado, actor)
     if (estado == EstadoTarea.cerrada) detener(c, "tarea_id = ?", fila.id)
     actualizada
+  }
+
+  def eliminar(id: Int, actor: UsuarioSesion): Unit = transaction { c =>
+    leer(c, id, actor, bloquear = true)
+    if (!actor.esAdmin) throw TareaError(403, "Solo un administrador puede eliminar tareas.")
+    Seq("tarea_tiempo WHERE tarea_id", "tarea_evento WHERE tarea_id", "tarea WHERE id").foreach(t => ejecutar(c, s"DELETE FROM $t = ?", id))
   }
 
   /** El mismo error si el ancla no existe, está en otra columna o no es visible, para no revelar tareas ocultas. */
@@ -261,8 +265,9 @@ class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource
 }
 
 object TareaRepository {
-  def gestiona(tarea: Tarea, actor: UsuarioSesion): Boolean = actor.esAdmin || tarea.creadorSub == actor.sub
-  private def participa(tarea: Tarea, actor: UsuarioSesion): Boolean = gestiona(tarea, actor) || tarea.responsableSub == actor.sub
+  /** El responsable puede lo mismo que quien creó la tarea. */
+  def participa(tarea: Tarea, actor: UsuarioSesion): Boolean =
+    actor.esAdmin || tarea.creadorSub == actor.sub || tarea.responsableSub.contains(actor.sub)
 
   private case class Ancla(id: Int, antes: Boolean)
 

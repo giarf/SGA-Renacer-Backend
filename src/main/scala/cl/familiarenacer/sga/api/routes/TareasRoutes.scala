@@ -35,22 +35,23 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
     Try(Json.parse(request.text())).toOption.flatMap(_.asOpt[A])
       .getOrElse(throw TareaError(400, "Los datos de la tarea no son válidos."))
 
-  private def responsable(id: Option[Int], actor: UsuarioSesion): ResponsableTarea = id match {
-    case None => ResponsableTarea(0, actor.nombre, actor.sub, actor.esAdmin, actor.email)
-    case Some(valor) => obtenerResponsable(valor).getOrElse(throw TareaError(400, "El responsable no es un miembro activo del SGA."))
+  private def responsable(id: Option[Int], ninguno: Option[Boolean], actor: UsuarioSesion): Option[ResponsableTarea] = id match {
+    case Some(_) if ninguno.contains(true) => throw TareaError(400, "Indica un responsable o sinResponsable, no ambos.")
+    case None if ninguno.contains(true) => None
+    case None => Some(ResponsableTarea(0, actor.nombre, actor.sub, actor.esAdmin, actor.email))
+    case Some(valor) => obtenerResponsable(valor).orElse(throw TareaError(400, "El responsable no es un miembro activo del SGA."))
   }
 
   private def tareaJson(t: Tarea, actor: UsuarioSesion): JsObject = {
-    val gestiona = TareaRepository.gestiona(t, actor)
-    val mia = t.responsableSub == actor.sub
-    val abierta = t.estado != EstadoTarea.cerrada
-    Json.obj("id" -> t.id, "descripcion" -> t.descripcion, "responsableNombre" -> t.responsableNombre,
+    val participa = TareaRepository.participa(t, actor)
+    val modificable = participa && t.estado != EstadoTarea.cerrada
+    Json.obj("id" -> t.id, "descripcion" -> t.descripcion, "responsableNombre" -> t.responsableNombre, "esMia" -> t.responsableSub.contains(actor.sub),
       "estado" -> t.estado, "vinculo" -> t.vinculo, "version" -> t.version, "creadaEn" -> t.creadaEn,
       "prioridad" -> t.prioridad, "fechaLimite" -> t.fechaLimite,
-      "puedeAsignar" -> (gestiona && abierta), "puedeEditar" -> (gestiona && abierta),
-      "puedeMover" -> ((gestiona || mia) && abierta), "puedeTemporizar" -> ((gestiona || mia) && abierta),
+      "puedeAsignar" -> modificable, "puedeEditar" -> modificable, "puedeMover" -> modificable, "puedeTemporizar" -> modificable,
+      "puedeEliminar" -> actor.esAdmin,
       "tiempoSegundos" -> t.tiempo.segundos, "temporizadoresActivos" -> t.tiempo.activos, "miTemporizadorActivo" -> t.tiempo.mio,
-      "estadosDisponibles" -> EstadoTarea.siguientes(t.estado, gestiona, mia))
+      "estadosDisponibles" -> EstadoTarea.siguientes(t.estado, participa))
   }
 
   @cask.options("/api/tareas")
@@ -116,7 +117,7 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
   def crear(request: cask.Request) = operar { actor =>
     val body = cuerpo[CrearTarea](request)
     body.vinculo.foreach(v => DestinosTarea.exigir(v.tipo, actor))
-    respond(tareaJson(repo.crear(body, actor, responsable(body.responsableId, actor)), actor), 201)
+    respond(tareaJson(repo.crear(body, actor, responsable(body.responsableId, body.sinResponsable, actor)), actor), 201)
   }
 
   @cask.get("/api/tareas/:id")
@@ -130,13 +131,19 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
     respond(tareaJson(repo.editar(id, cuerpo[EditarTarea](request), actor), actor))
   }
 
+  @cask.delete("/api/tareas/:id")
+  def eliminar(id: Int) = operar { actor =>
+    repo.eliminar(id, actor)
+    respond(Json.obj("mensaje" -> "Tarea eliminada"))
+  }
+
   @cask.get("/api/tareas/:id/destino")
   def destino(id: Int) = operar(actor => respond(Json.toJson(repo.resolver(id, actor))))
 
   @cask.put("/api/tareas/:id/responsable")
   def asignar(id: Int, request: cask.Request) = operar { actor =>
     val body = cuerpo[AsignarTarea](request)
-    respond(tareaJson(repo.asignar(id, body.version, actor, responsable(body.responsableId, actor)), actor))
+    respond(tareaJson(repo.asignar(id, body.version, actor, responsable(body.responsableId, body.sinResponsable, actor)), actor))
   }
 
   @cask.put("/api/tareas/:id/estado")

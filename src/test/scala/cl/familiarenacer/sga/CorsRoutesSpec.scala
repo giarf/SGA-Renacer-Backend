@@ -57,7 +57,7 @@ class CorsRoutesSpec extends AnyFunSuite with BeforeAndAfterAll {
       "/api/familias/1/beneficiarios/1" -> "PUT", "/api/familias/1/beneficiarios/1" -> "DELETE",
       "/api/egresos/1/anular" -> "POST", "/api/personas/test" -> "GET",
       "/api/catalogo/buscar" -> "GET", "/api/catalogo/utilitarios" -> "GET", "/api/catalogo/utilitarios/categorias" -> "GET",
-      "/api/tareas/1" -> "PUT", "/api/tareas/1/mover" -> "PUT",
+      "/api/tareas/1" -> "PUT", "/api/tareas/1" -> "DELETE", "/api/tareas/1/mover" -> "PUT",
       "/api/tareas/1/temporizador/iniciar" -> "POST", "/api/tareas/1/temporizador/detener" -> "POST",
       "/api/beneficiarios" -> "GET", "/api/colaboradores" -> "GET", "/api/trabajadores" -> "GET", "/api/directivos" -> "GET"
     ).foreach { case (path, method) => verify(preflight(path, method), method) }

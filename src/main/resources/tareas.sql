@@ -18,6 +18,8 @@ ALTER TABLE tarea ADD COLUMN IF NOT EXISTS prioridad TEXT NOT NULL DEFAULT 'sin_
   CHECK (prioridad IN ('sin_prioridad', 'baja', 'media', 'alta', 'urgente'));
 ALTER TABLE tarea ADD COLUMN IF NOT EXISTS fecha_limite DATE;
 ALTER TABLE tarea ADD COLUMN IF NOT EXISTS posicion INTEGER NOT NULL DEFAULT 0;
+-- Sin responsable: ambos en NULL.
+ALTER TABLE tarea ALTER COLUMN responsable_sub DROP NOT NULL, ALTER COLUMN responsable_nombre DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS tarea_estado_posicion_idx ON tarea(estado, posicion, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_estado_id_idx ON tarea(estado, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_responsable_estado_idx ON tarea(responsable_sub, estado, id DESC);

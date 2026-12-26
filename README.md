@@ -1054,16 +1054,19 @@ Pruebas: `AccesosIntegrationSpec`, con una base desechable en `ACCESOS_TEST_JDBC
 | Método | Endpoint | Descripción |
 |--------|----------|-------------|
 | `GET` | `/api/tareas` | Lista. Query: `estado` y `prioridad` (varios separados por coma), `orden` (`reciente` o `posicion`), `mias`, `q`, `responsable`, `limite`, `offset` |
-| `POST` | `/api/tareas` | `{ descripcion, responsableId, vinculo, prioridad?, fechaLimite? }` |
+| `POST` | `/api/tareas` | `{ descripcion, responsableId, sinResponsable?, vinculo, prioridad?, fechaLimite? }` |
 | `GET` | `/api/tareas/:id` | Detalle con `historial` y `tiempos` |
-| `PUT` | `/api/tareas/:id` | `{ descripcion, prioridad, fechaLimite, version }`; reemplaza los tres campos. Solo quien la creó o un admin |
-| `PUT` | `/api/tareas/:id/responsable` | `{ responsableId, version }`. Solo quien la creó o un admin |
+| `PUT` | `/api/tareas/:id` | `{ descripcion, prioridad, fechaLimite, version }`; reemplaza los tres campos |
+| `DELETE` | `/api/tareas/:id` | Elimina la tarea con su historial y tiempos. Solo un admin |
+| `PUT` | `/api/tareas/:id/responsable` | `{ responsableId, sinResponsable?, version }` |
 | `PUT` | `/api/tareas/:id/estado` | `{ estado, version }`; queda arriba de la columna |
 | `PUT` | `/api/tareas/:id/mover` | `{ estado, version, antesDe, despuesDe }`; como máximo una referencia, y sin ninguna queda arriba |
 | `POST` | `/api/tareas/:id/temporizador/iniciar` y `/detener` | Temporizador propio, sin cuerpo |
 | `GET` | `/api/tareas/:id/destino`, `/tipos`, `/destinos`, `/responsables` | Registro vinculado y datos para los formularios |
 
 - Estados: `pendiente` (se muestra como «Por hacer»), `en_curso`, `lista_para_verificar` y `cerrada`. Prioridades: `sin_prioridad`, `baja`, `media`, `alta` y `urgente`. `fechaLimite`: `AAAA-MM-DD` o null.
+- Editar, reasignar, mover, cerrar y medir el tiempo lo pueden hacer el responsable, quien creó la tarea y los administradores. Cualquier miembro puede crear tareas y asignarlas a otro miembro o a un administrador.
+- `responsableId` null es quien llama; con `sinResponsable: true` la tarea queda sin nadie y `responsableNombre` es null.
 - El orden del tablero es el mismo para todos. Reordenar dentro de una columna no sube `version` ni queda en el historial; cambiar de columna sí. Si la tarea de referencia no existe, no es visible o está en otra columna, responde `409`.
 - Cada persona tiene como máximo un temporizador activo: iniciar otro detiene el anterior. Cerrar una tarea detiene todos los suyos y reasignarla, el del responsable anterior.
 - Tablas `tarea`, `tarea_evento` y `tarea_tiempo` (`tareas.sql`, se crean y actualizan al arrancar).
