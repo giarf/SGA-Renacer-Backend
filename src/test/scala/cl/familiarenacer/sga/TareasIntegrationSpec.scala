@@ -19,7 +19,10 @@ import scala.util.{Try, Using}
 class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
   private val db = sys.env.get("TAREAS_TEST_JDBC_URL")
   private val schema = "tareas_test_" + UUID.randomUUID().toString.replace("-", "")
-  private def raw() = DriverManager.getConnection(db.get)
+  private def raw() = {
+    assume(db.nonEmpty, "Define TAREAS_TEST_JDBC_URL con una base desechable.")
+    DriverManager.getConnection(db.get)
+  }
   private def conectar(): Connection = {
     val c = raw()
     Using.resource(c.createStatement())(_.execute(s"SET search_path TO $schema"))
