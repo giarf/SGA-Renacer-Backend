@@ -43,9 +43,13 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
   private def tareaJson(t: Tarea, actor: UsuarioSesion): JsObject = {
     val gestiona = TareaRepository.gestiona(t, actor)
     val mia = t.responsableSub == actor.sub
+    val abierta = t.estado != EstadoTarea.cerrada
     Json.obj("id" -> t.id, "descripcion" -> t.descripcion, "responsableNombre" -> t.responsableNombre,
       "estado" -> t.estado, "vinculo" -> t.vinculo, "version" -> t.version, "creadaEn" -> t.creadaEn,
-      "puedeAsignar" -> (gestiona && t.estado != EstadoTarea.cerrada),
+      "prioridad" -> t.prioridad, "fechaLimite" -> t.fechaLimite,
+      "puedeAsignar" -> (gestiona && abierta), "puedeEditar" -> (gestiona && abierta),
+      "puedeMover" -> ((gestiona || mia) && abierta), "puedeTemporizar" -> ((gestiona || mia) && abierta),
+      "tiempoSegundos" -> t.tiempo.segundos, "temporizadoresActivos" -> t.tiempo.activos, "miTemporizadorActivo" -> t.tiempo.mio,
       "estadosDisponibles" -> EstadoTarea.siguientes(t.estado, gestiona, mia))
   }
 
@@ -73,6 +77,15 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
   @cask.options("/api/tareas/:id/estado")
   def opcionesEstado(id: Int) = corsOptions()
 
+  @cask.options("/api/tareas/:id/mover")
+  def opcionesMover(id: Int) = corsOptions()
+
+  @cask.options("/api/tareas/:id/temporizador/iniciar")
+  def opcionesIniciar(id: Int) = corsOptions()
+
+  @cask.options("/api/tareas/:id/temporizador/detener")
+  def opcionesDetener(id: Int) = corsOptions()
+
   @cask.get("/api/tareas/tipos")
   def tipos() = operar(actor => respond(Json.toJson(DestinosTarea.visibles(actor).map(t =>
     Json.obj("tipo" -> t.clave, "etiqueta" -> t.etiqueta, "requiereAdmin" -> t.requiereAdmin)))))
@@ -88,11 +101,14 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
 
   @cask.get("/api/tareas")
   def listar(estado: String = "", mias: Boolean = false, q: String = "", responsable: String = "",
-             limite: Int = 50, offset: Int = 0) = operar { actor =>
+             limite: Int = 50, offset: Int = 0, prioridad: String = "", orden: String = "reciente") = operar { actor =>
     val estados = if (estado.isEmpty) EstadoTarea.todos else estado.split(",", -1).toSeq.distinct
-    if (!estados.forall(EstadoTarea.todos.contains) || limite < 1 || limite > 100 || offset < 0)
+    val prioridades = if (prioridad.isEmpty) PrioridadTarea.todas else prioridad.split(",", -1).toSeq.distinct
+    if (!estados.forall(EstadoTarea.todos.contains) || !prioridades.forall(PrioridadTarea.todas.contains) ||
+      !Set("reciente", "posicion")(orden) || limite < 1 || limite > 100 || offset < 0)
       throw TareaError(400, "Filtros inválidos.")
-    respond(Json.toJson(repo.listar(actor, estados, mias, q.trim.take(150), responsable.trim.take(150), limite, offset)
+    respond(Json.toJson(repo.listar(actor, estados, mias, q.trim.take(150), responsable.trim.take(150), limite, offset,
+      prioridades, porPosicion = orden == "posicion")
       .map(tareaJson(_, actor))))
   }
 
@@ -105,8 +121,13 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
 
   @cask.get("/api/tareas/:id")
   def detalle(id: Int) = operar { actor =>
-    val (tarea, eventos) = repo.detalle(id, actor)
-    respond(tareaJson(tarea, actor) ++ Json.obj("historial" -> eventos))
+    val (tarea, eventos, tiempos) = repo.detalle(id, actor)
+    respond(tareaJson(tarea, actor) ++ Json.obj("historial" -> eventos, "tiempos" -> tiempos))
+  }
+
+  @cask.put("/api/tareas/:id")
+  def editar(id: Int, request: cask.Request) = operar { actor =>
+    respond(tareaJson(repo.editar(id, cuerpo[EditarTarea](request), actor), actor))
   }
 
   @cask.get("/api/tareas/:id/destino")
@@ -124,6 +145,19 @@ class TareasRoutes(repo: TareaRepository, listarResponsables: () => List[Respons
     if (!EstadoTarea.todos.contains(body.estado)) throw TareaError(400, "Estado inválido.")
     respond(tareaJson(repo.cambiarEstado(id, body, actor), actor))
   }
+
+  @cask.put("/api/tareas/:id/mover")
+  def mover(id: Int, request: cask.Request) = operar { actor =>
+    val body = cuerpo[MoverTarea](request)
+    if (!EstadoTarea.todos.contains(body.estado)) throw TareaError(400, "Estado inválido.")
+    respond(tareaJson(repo.mover(id, body, actor), actor))
+  }
+
+  @cask.post("/api/tareas/:id/temporizador/iniciar")
+  def iniciarTemporizador(id: Int) = operar(actor => respond(tareaJson(repo.iniciarTemporizador(id, actor), actor)))
+
+  @cask.post("/api/tareas/:id/temporizador/detener")
+  def detenerTemporizador(id: Int) = operar(actor => respond(tareaJson(repo.detenerTemporizador(id, actor), actor)))
 
   initialize()
 }

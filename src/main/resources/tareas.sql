@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS tarea (
   CHECK ((vinculo_tipo IS NULL) = (vinculo_id IS NULL)),
   CHECK (vinculo_id > 0)
 );
+-- Antes de los índices: así el arranque toma de una vez el bloqueo más fuerte de `tarea` y no se cruza con una instancia en uso.
+ALTER TABLE tarea ADD COLUMN IF NOT EXISTS prioridad TEXT NOT NULL DEFAULT 'sin_prioridad'
+  CHECK (prioridad IN ('sin_prioridad', 'baja', 'media', 'alta', 'urgente'));
+ALTER TABLE tarea ADD COLUMN IF NOT EXISTS fecha_limite DATE;
+ALTER TABLE tarea ADD COLUMN IF NOT EXISTS posicion INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS tarea_estado_posicion_idx ON tarea(estado, posicion, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_estado_id_idx ON tarea(estado, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_responsable_estado_idx ON tarea(responsable_sub, estado, id DESC);
 CREATE INDEX IF NOT EXISTS tarea_vinculo_idx ON tarea(vinculo_tipo, vinculo_id);
@@ -26,3 +32,15 @@ CREATE TABLE IF NOT EXISTS tarea_evento (
   fecha TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS tarea_evento_tarea_idx ON tarea_evento(tarea_id, id);
+
+CREATE TABLE IF NOT EXISTS tarea_tiempo (
+  id BIGSERIAL PRIMARY KEY,
+  tarea_id INTEGER NOT NULL REFERENCES tarea(id),
+  usuario_sub TEXT NOT NULL,
+  usuario_nombre TEXT NOT NULL,
+  inicio TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  fin TIMESTAMPTZ,
+  CHECK (fin >= inicio)
+);
+CREATE INDEX IF NOT EXISTS tarea_tiempo_tarea_idx ON tarea_tiempo(tarea_id);
+CREATE UNIQUE INDEX IF NOT EXISTS tarea_tiempo_activo_idx ON tarea_tiempo(usuario_sub) WHERE fin IS NULL;

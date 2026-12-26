@@ -4,7 +4,7 @@ import cask.model.{Request, Response}
 import cask.router.Result
 import cl.familiarenacer.sga.api.routes.TareasRoutes
 import cl.familiarenacer.sga.mcp._
-import cl.familiarenacer.sga.modelos.{AccesosUsuario, ResponsableTarea}
+import cl.familiarenacer.sga.modelos.{AccesosUsuario, MoverTarea, ResponsableTarea, Tarea, TareaError}
 import cl.familiarenacer.sga.repositorios.TareaRepository
 import java.net.InetSocketAddress
 import java.sql.{Connection, DriverManager}
@@ -12,7 +12,9 @@ import java.util.UUID
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 import play.api.libs.json._
-import scala.util.Using
+import scala.concurrent.{Await, ExecutionContext, Future, blocking}
+import scala.concurrent.duration._
+import scala.util.{Try, Using}
 
 class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
   private val db = sys.env.get("TAREAS_TEST_JDBC_URL")
@@ -291,5 +293,241 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(!(r \ "isError").as[Boolean], r.toString)
     val lectura = mcp.llamar("consultar_api", Json.obj("ruta" -> "/api/tareas?mias=true", "buscar" -> "redactada"), contexto).get
     assert(!(lectura \ "isError").as[Boolean] && lectura.toString.contains("Tarea redactada desde MCP"))
+  }
+
+  private def sql(texto: String): Unit = Using.resource(conectar())(c => Using.resource(c.createStatement())(_.execute(texto)))
+  private def numero(consulta: String): Int = Using.resource(conectar())(c => Using.resource(c.createStatement()) { s =>
+    val rs = s.executeQuery(consulta); rs.next(); rs.getInt(1)
+  })
+  private def nueva(desc: String, actor: String = "admin", responsableId: Option[Int] = None) = id(json(crear(desc, "", 0, actor, responsableId), 201))
+  private def ver(id: Int, actor: String = "admin") = json(enviar("GET", s"/$id", actor))
+  private def version(id: Int) = (ver(id) \ "version").as[Int]
+  private def acciones(id: Int) = (ver(id) \ "historial").as[List[JsObject]].map(j => (j \ "accion").as[String])
+  private def editar(id: Int, version: Int, actor: String = "admin", cambios: JsObject = Json.obj()) = enviar("PUT", s"/$id", actor,
+    body = Some(Json.obj("descripcion" -> "Editada", "prioridad" -> "alta", "fechaLimite" -> "2026-08-15", "version" -> version) ++ cambios))
+  private def mover(id: Int, estado: String, antesDe: Option[Int] = None, despuesDe: Option[Int] = None, actor: String = "admin", v: Option[Int] = None) =
+    enviar("PUT", s"/$id/mover", actor, body = Some(Json.obj("estado" -> estado, "version" -> v.getOrElse[Int](version(id)), "antesDe" -> antesDe, "despuesDe" -> despuesDe)))
+  private def tablero(texto: String, estado: String = "pendiente", actor: String = "admin") =
+    visibles(actor, "q" -> texto, "estado" -> estado, "orden" -> "posicion")
+  private def temporizador(id: Int, accion: String, actor: String = "admin") = enviar("POST", s"/$id/temporizador/$accion", actor)
+  private def activos(j: JsValue) = ((j \ "temporizadoresActivos").as[Int], (j \ "miTemporizadorActivo").as[Boolean])
+  private def alMismoTiempo[A](tareas: Seq[() => A]): Seq[A] = {
+    val hilos = java.util.concurrent.Executors.newFixedThreadPool(tareas.size)
+    implicit val ec: ExecutionContext = ExecutionContext.fromExecutor(hilos)
+    val salida = new java.util.concurrent.CountDownLatch(tareas.size)
+    try Await.result(Future.sequence(tareas.map(t => Future(blocking { salida.countDown(); salida.await(); t() }))), 60.seconds)
+    finally hilos.shutdownNow()
+  }
+
+  test("la migración conserva las tareas del esquema anterior y su orden, y se puede repetir") {
+    assume(db.nonEmpty, "Define TAREAS_TEST_JDBC_URL con una base desechable.")
+    val viejo = schema + "_viejo"
+    def abrir() = { val c = raw(); Using.resource(c.createStatement())(_.execute(s"SET search_path TO $viejo")); c }
+    def ejecutar(texto: String) = Using.resource(abrir())(c => Using.resource(c.createStatement())(_.execute(texto)))
+    Using.resource(raw())(c => Using.resource(c.createStatement())(_.execute(s"CREATE SCHEMA $viejo")))
+    try {
+      ejecutar("""
+        CREATE TABLE campana(id INTEGER PRIMARY KEY, nombre TEXT);
+        CREATE TABLE tarea (
+          id SERIAL PRIMARY KEY,
+          descripcion TEXT NOT NULL CHECK (length(trim(descripcion)) BETWEEN 1 AND 2000),
+          responsable_sub TEXT NOT NULL, responsable_nombre TEXT NOT NULL, creador_sub TEXT NOT NULL,
+          estado TEXT NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'en_curso', 'lista_para_verificar', 'cerrada')),
+          vinculo_tipo TEXT, vinculo_id INTEGER, version INTEGER NOT NULL DEFAULT 1, creada_en TIMESTAMPTZ NOT NULL DEFAULT now(),
+          CHECK ((vinculo_tipo IS NULL) = (vinculo_id IS NULL)), CHECK (vinculo_id > 0));
+        CREATE INDEX tarea_estado_id_idx ON tarea(estado, id DESC);
+        CREATE TABLE tarea_evento (id BIGSERIAL PRIMARY KEY, tarea_id INTEGER NOT NULL REFERENCES tarea(id), accion TEXT NOT NULL,
+          actor_sub TEXT NOT NULL, actor_nombre TEXT NOT NULL, fecha TIMESTAMPTZ NOT NULL DEFAULT now());
+        INSERT INTO tarea(descripcion, responsable_sub, responsable_nombre, creador_sub, estado, vinculo_tipo, vinculo_id, version) VALUES
+          ('Uno', 'uid-admin', 'Administración', 'uid-admin', 'pendiente', NULL, NULL, 1),
+          ('Dos', 'uid-miembro', 'Operadora', 'uid-admin', 'pendiente', 'campana', 7, 4),
+          ('Tres', 'uid-admin', 'Administración', 'uid-admin', 'cerrada', NULL, NULL, 3),
+          ('Cuatro', 'uid-admin', 'Administración', 'uid-admin', 'pendiente', NULL, NULL, 1);
+        INSERT INTO tarea_evento(tarea_id, accion, actor_sub, actor_nombre) SELECT id, 'creada', 'uid-admin', 'Administración' FROM tarea""")
+      val antigua = new TareaRepository(() => abrir())
+      antigua.asegurarEsquema()
+      def lista(porPosicion: Boolean) = antigua.listar(admin, Seq("pendiente", "cerrada"), mias = false, "", "", 100, 0, porPosicion = porPosicion)
+      assert(lista(porPosicion = true).map(_.id) == List(4, 3, 2, 1) && lista(porPosicion = false).map(_.id) == List(4, 3, 2, 1))
+      val dos = antigua.detalle(2, admin)
+      assert(dos._1.descripcion == "Dos" && dos._1.version == 4 && dos._1.vinculo.exists(_.id == 7) && dos._2.map(_.accion) == List("creada"))
+      assert(lista(porPosicion = true).forall(t => t.prioridad == "sin_prioridad" && t.fechaLimite.isEmpty && t.tiempo.segundos == 0))
+      antigua.mover(1, MoverTarea("pendiente", 1, antesDe = Some(4), None), admin)
+      antigua.iniciarTemporizador(1, admin)
+      def restricciones = numero(s"SELECT count(*) FROM pg_constraint WHERE connamespace = '$viejo'::regnamespace")
+      val antes = restricciones
+      antigua.asegurarEsquema()
+      assert(restricciones == antes)
+      assert(lista(porPosicion = true).filter(_.estado == "pendiente").map(_.id) == List(1, 4, 2) && antigua.detalle(1, admin)._1.tiempo.mio)
+    } finally Using.resource(raw())(c => Using.resource(c.createStatement())(_.execute(s"DROP SCHEMA $viejo CASCADE")))
+  }
+
+  test("prioridad y fecha límite: valores por defecto, creación y filtros") {
+    val simple = json(crear("Filtro simple", "", 0), 201)
+    assert((simple \ "prioridad").as[String] == "sin_prioridad" && (simple \ "fechaLimite").get == JsNull)
+    assert((simple \ "tiempoSegundos").as[Int] == 0 && activos(simple) == ((0, false)))
+    def con(campos: JsObject) = enviar("POST", "", body = Some(Json.obj("descripcion" -> "Filtro completo") ++ campos))
+    val completa = json(con(Json.obj("prioridad" -> "urgente", "fechaLimite" -> "2028-02-29")), 201)
+    assert((completa \ "prioridad").as[String] == "urgente" && (completa \ "fechaLimite").as[String] == "2028-02-29")
+    for (malo <- Seq(Json.obj("prioridad" -> "extrema"), Json.obj("fechaLimite" -> "2027-02-29"), Json.obj("fechaLimite" -> 1770000000000L),
+      Json.obj("fechaLimite" -> "2027-02-20T10:00:00Z"), Json.obj("fechaLimite" -> ""))) assert(con(malo).status == 400, malo)
+    assert(visibles("admin", "q" -> "Filtro", "prioridad" -> "urgente,alta") == List(id(completa)))
+    assert(visibles("admin", "q" -> "Filtro", "prioridad" -> "") == List(id(completa), id(simple)))
+    for (malo <- Seq("prioridad" -> "extrema", "prioridad" -> "alta,", "orden" -> "azar")) assert(enviar("GET", "", query = Seq(malo)).status == 400, malo)
+  }
+
+  test("editar reemplaza los campos, exige gestionar la tarea y respeta la versión") {
+    val t = nueva("Por editar", "miembro")
+    val hecha = json(editar(t, 1, "miembro"))
+    assert((hecha \ "descripcion").as[String] == "Editada" && (hecha \ "prioridad").as[String] == "alta" &&
+      (hecha \ "fechaLimite").as[String] == "2026-08-15" && (hecha \ "version").as[Int] == 2)
+    assert((json(editar(t, 2, "miembro", Json.obj("descripcion" -> "  Editada "))) \ "version").as[Int] == 2)
+    assert(acciones(t) == List("creada", "editada"))
+    assert(editar(t, 1, "miembro").status == 409 && editar(t, 2, "otro").status == 403)
+    for (malo <- Seq(Json.obj("descripcion" -> " "), Json.obj("descripcion" -> "x" * 2001), Json.obj("prioridad" -> "extrema"),
+      Json.obj("prioridad" -> JsNull), Json.obj("fechaLimite" -> "15-08-2026"))) assert(editar(t, 2, "miembro", malo).status == 400, malo)
+    assert((json(editar(t, 2, cambios = Json.obj("fechaLimite" -> JsNull))) \ "fechaLimite").get == JsNull)
+
+    val asignada = nueva("Asignada sin gestión", responsableId = Some(2))
+    val vista = ver(asignada, "miembro")
+    assert(!(vista \ "puedeEditar").as[Boolean] && (vista \ "puedeMover").as[Boolean] && (vista \ "puedeTemporizar").as[Boolean])
+    assert(editar(asignada, 1, "miembro").status == 403)
+    val ajena = ver(asignada, "otro")
+    assert(Seq("puedeEditar", "puedeMover", "puedeTemporizar").forall(p => !(ajena \ p).as[Boolean]))
+    json(cambiar(asignada, "lista_para_verificar", 1, "admin"))
+    val cerrada = json(cambiar(asignada, "cerrada", 2, "admin"))
+    assert(Seq("puedeEditar", "puedeMover", "puedeTemporizar").forall(p => !(cerrada \ p).as[Boolean]))
+    assert(editar(asignada, 3).status == 409 && mover(asignada, "cerrada").status == 409 && temporizador(asignada, "iniciar").status == 409)
+  }
+
+  test("mover ordena la columna para todos, sin subir la versión salvo que cambie el estado") {
+    val List(a, b, c) = List("Orden A", "Orden B", "Orden C").map(nueva(_, responsableId = Some(2)))
+    assert(tablero("Orden") == List(c, b, a))
+    val movida = json(mover(a, "pendiente", antesDe = Some(b), actor = "miembro"))
+    assert((movida \ "version").as[Int] == 1 && acciones(a) == List("creada"))
+    assert(tablero("Orden") == List(c, a, b) && tablero("Orden", actor = "otro") == List(c, a, b))
+    json(mover(c, "pendiente", despuesDe = Some(b)))
+    assert(tablero("Orden") == List(a, b, c))
+    json(mover(b, "pendiente"))
+    json(mover(b, "pendiente", antesDe = Some(b)))
+    assert(tablero("Orden") == List(b, a, c) && visibles("admin", "q" -> "Orden") == List(c, b, a))
+    assert(mover(a, "pendiente", actor = "otro").status == 403)
+
+    json(mover(a, "en_curso"))
+    assert((json(mover(b, "en_curso", despuesDe = Some(a), actor = "miembro")) \ "version").as[Int] == 2 && acciones(b) == List("creada", "en_curso"))
+    assert(tablero("Orden", "en_curso") == List(a, b))
+    json(cambiar(c, "en_curso", 1, "miembro"))
+    assert(tablero("Orden", "en_curso") == List(c, a, b))
+    json(cambiar(b, "pendiente", 2, "miembro"))
+    val d = nueva("Orden D")
+    assert(tablero("Orden") == List(d, b))
+    assert(mover(b, "cerrada").status == 409 && mover(b, "en_curso", v = Some(1)).status == 409 && mover(b, "otro").status == 400)
+    json(mover(a, "lista_para_verificar", actor = "miembro"))
+    assert(mover(a, "cerrada", actor = "miembro").status == 403)
+    json(mover(a, "cerrada"))
+  }
+
+  test("un ancla inválida u oculta responde lo mismo y no cambia nada") {
+    registros(600)
+    val visible = nueva("Ancla visible", "otro")
+    val propia = nueva("Ancla propia", "otro")
+    val ocultaLigada = id(json(crear("Ancla oculta", "campana", 600), 201))
+    val ocultaTipo = id(json(crear("Ancla oculta", "persona", 1), 201))
+    val ocultaSolicitud = id(json(crear("Ancla oculta", "solicitud", 5), 201))
+    val otraColumna = nueva("Ancla en curso", "otro")
+    json(cambiar(otraColumna, "en_curso", 1, "otro"))
+    val orden = tablero("Ancla")
+    val respuestas = Seq(ocultaLigada, ocultaTipo, ocultaSolicitud, otraColumna, 999999).flatMap(x =>
+      Seq(mover(propia, "pendiente", antesDe = Some(x), actor = "otro"), mover(propia, "pendiente", despuesDe = Some(x), actor = "otro")))
+    assert(respuestas.forall(_.status == 409) && respuestas.map(_.texto).distinct.size == 1)
+    assert(mover(propia, "en_curso", antesDe = Some(visible), actor = "otro").status == 409)
+    assert(mover(propia, "pendiente", Some(visible), Some(visible), "otro").status == 400)
+    assert(tablero("Ancla") == orden && version(propia) == 1)
+    for (r <- Seq(mover(ocultaLigada, "pendiente", actor = "otro", v = Some(1)), editar(ocultaLigada, 1, "otro"),
+      temporizador(ocultaLigada, "iniciar", "otro"), temporizador(ocultaLigada, "detener", "otro")))
+      assert(r.status == 404 && r.texto == enviar("GET", "/999999", "otro").texto)
+    // Las que no ve conservan su lugar al reordenar alrededor.
+    json(mover(propia, "pendiente", despuesDe = Some(visible), actor = "otro"))
+    assert(tablero("Ancla") == List(ocultaSolicitud, ocultaTipo, ocultaLigada, visible, propia))
+  }
+
+  test("los movimientos simultáneos no se bloquean entre sí ni pierden tareas") {
+    val ids = (1 to 6).map(n => nueva(s"Simultánea $n", responsableId = Some(2))).toList
+    val pasos = (0 until 8).map { hilo => () =>
+      (0 until 15).map { n =>
+        val t = ids((hilo + n) % 6); val ancla = ids((hilo * 5 + n * 7 + 1) % 6)
+        Try {
+          if (hilo == 6) repo.iniciarTemporizador(t, miembro)
+          else if (hilo == 7) repo.iniciarTemporizador(t, admin)
+          else {
+            val destino = if (n % 3 == 0) Seq("pendiente", "en_curso")(hilo % 2) else repo.detalle(ancla, admin)._1.estado
+            repo.mover(t, MoverTarea(destino, repo.detalle(t, admin)._1.version, Some(ancla).filter(_ => n % 2 == 0), Some(ancla).filter(_ => n % 2 == 1)), admin)
+          }
+        }.failed.toOption
+      }
+    }
+    val fallas = alMismoTiempo(pasos).flatten.flatten
+    assert(fallas.forall { case e: TareaError => e.status == 409; case _ => false }, fallas.filterNot(_.isInstanceOf[TareaError]).mkString("; "))
+    assert((tablero("Simultánea") ++ tablero("Simultánea", "en_curso")).sorted == ids)
+    // Dos personas ponen a la vez tareas distintas en el mismo lugar: ambas quedan antes del ancla.
+    ids.foreach(t => if ((ver(t) \ "estado").as[String] != "pendiente") json(mover(t, "pendiente")))
+    alMismoTiempo(ids.tail.map(t => () => repo.mover(t, MoverTarea("pendiente", version(t), Some(ids.head), None), admin)))
+    assert(tablero("Simultánea").last == ids.head)
+    assert(numero("SELECT count(*) - count(DISTINCT posicion) FROM tarea WHERE descripcion LIKE 'Simultánea%'") == 0)
+  }
+
+  test("cada persona tiene un temporizador activo y los tiempos se suman por tarea") {
+    val a = nueva("Tiempo A", responsableId = Some(2)); val b = nueva("Tiempo B", responsableId = Some(2))
+    assert(activos(json(temporizador(a, "iniciar", "miembro"))) == ((1, true)))
+    assert(activos(json(temporizador(a, "iniciar", "miembro"))) == ((1, true)) && (ver(a) \ "tiempos").as[List[JsObject]].size == 1)
+    assert(activos(json(temporizador(a, "iniciar"))) == ((2, true)))
+    sql(s"UPDATE tarea_tiempo SET inicio = inicio - interval '100 seconds' WHERE tarea_id = $a")
+    val enLista = json(enviar("GET", "", "miembro", Seq("q" -> "Tiempo A"))).as[List[JsObject]].head
+    assert((enLista \ "tiempoSegundos").as[Int] >= 200 && (enLista \ "tiempoSegundos").as[Int] < 230 && activos(enLista) == ((2, true)))
+    assert(activos(json(temporizador(b, "iniciar", "miembro"))) == ((1, true)))
+    val detalle = ver(a, "miembro")
+    assert(activos(detalle) == ((1, false)) && (detalle \ "version").as[Int] == 1 && acciones(a) == List("creada"))
+    val tiempos = (detalle \ "tiempos").as[List[JsObject]]
+    assert(tiempos.map(t => (t \ "usuarioNombre").as[String]) == List(admin.nombre, miembro.nombre))
+    assert((tiempos.head \ "fin").get == JsNull && (tiempos.last \ "fin").asOpt[java.time.Instant].nonEmpty && (tiempos.last \ "segundos").as[Int] >= 100)
+    assert(((detalle \ "tiempoSegundos").as[Int] - tiempos.map(t => (t \ "segundos").as[Int]).sum).abs <= 1) // uno sigue corriendo
+    assert(activos(json(temporizador(a, "detener", "miembro"))) == ((1, false)))
+    assert(activos(json(temporizador(b, "detener", "miembro"))) == ((0, false)))
+    json(temporizador(b, "detener", "otro"))
+    assert(temporizador(a, "iniciar", "otro").status == 403 && temporizador(999999, "iniciar").status == 404)
+    json(temporizador(a, "detener"))
+  }
+
+  test("cerrar detiene todos los temporizadores y reasignar solo el del responsable anterior") {
+    val t = nueva("Cierre con tiempo", responsableId = Some(2))
+    json(temporizador(t, "iniciar", "miembro")); json(temporizador(t, "iniciar"))
+    val reasignada = json(enviar("PUT", s"/$t/responsable", body = Some(Json.obj("responsableId" -> 3, "version" -> 1))))
+    assert(activos(reasignada) == ((1, true)) && activos(ver(t, "miembro")) == ((1, false)))
+    assert(temporizador(t, "iniciar", "miembro").status == 403)
+    json(enviar("PUT", s"/$t/responsable", body = Some(Json.obj("responsableId" -> 2, "version" -> 2))))
+    json(temporizador(t, "iniciar", "miembro")); json(temporizador(t, "iniciar"))
+    json(cambiar(t, "lista_para_verificar", 3, "miembro"))
+    assert(activos(json(mover(t, "cerrada"))) == ((0, false)))
+    assert((ver(t) \ "tiempos").as[List[JsObject]].forall(r => (r \ "fin").asOpt[java.time.Instant].nonEmpty))
+    json(temporizador(t, "detener", "miembro"))
+
+    // Un temporizador que siguió corriendo se puede detener aunque la persona ya no participe.
+    val ajena = nueva("Ya no participa")
+    sql(s"INSERT INTO tarea_tiempo(tarea_id, usuario_sub, usuario_nombre) VALUES ($ajena, '${otro.sub}', '${otro.nombre}')")
+    assert(activos(ver(ajena, "otro")) == ((1, true)) && activos(json(temporizador(ajena, "detener", "otro"))) == ((0, false)))
+  }
+
+  test("inicios simultáneos dejan un solo temporizador, y ninguno si la tarea se cierra a la vez") {
+    val ids = (1 to 4).map(n => nueva(s"Carrera $n", responsableId = Some(2)))
+    val r = alMismoTiempo((0 until 12).map(n => () => Try(repo.iniciarTemporizador(ids(n % 4), miembro))))
+    assert(r.forall(_.isSuccess), r.mkString("; "))
+    assert(numero(s"SELECT count(*) FROM tarea_tiempo WHERE usuario_sub = '${miembro.sub}' AND fin IS NULL") == 1)
+    for (t <- ids) {
+      json(cambiar(t, "lista_para_verificar", 1, "admin"))
+      val pasos: Seq[() => Try[Tarea]] = Seq(() => Try(repo.iniciarTemporizador(t, miembro)), () => Try(repo.iniciarTemporizador(t, admin)),
+        () => Try(repo.mover(t, MoverTarea("cerrada", 2, None, None), admin)))
+      val s = alMismoTiempo(pasos)
+      assert(s.last.isSuccess && s.init.flatMap(_.failed.toOption).forall { case e: TareaError => e.status == 409; case _ => false }, s.mkString("; "))
+      assert(activos(ver(t)) == ((0, false)))
+    }
   }
 }

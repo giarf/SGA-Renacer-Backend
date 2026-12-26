@@ -1,17 +1,25 @@
 package cl.familiarenacer.sga.modelos
 
-import java.time.Instant
+import java.time.{Instant, LocalDate}
 import play.api.libs.json._
+import scala.util.Try
 
 case class VinculoTarea(tipo: String, id: Int)
 case class DestinoTarea(id: Int, nombre: String, ruta: String)
 case class ResponsableTarea(id: Int, nombre: String, sub: String, esAdmin: Boolean, email: String = "")
-case class CrearTarea(descripcion: String, responsableId: Option[Int], vinculo: Option[VinculoTarea])
+case class CrearTarea(descripcion: String, responsableId: Option[Int], vinculo: Option[VinculoTarea],
+                      prioridad: Option[String] = None, fechaLimite: Option[LocalDate] = None)
+case class EditarTarea(descripcion: String, prioridad: String, fechaLimite: Option[LocalDate], version: Int)
 case class AsignarTarea(responsableId: Option[Int], version: Int)
 case class CambiarEstadoTarea(estado: String, version: Int)
+case class MoverTarea(estado: String, version: Int, antesDe: Option[Int], despuesDe: Option[Int])
 case class EventoTarea(accion: String, actorNombre: String, fecha: Instant)
+case class RegistroTiempo(usuarioNombre: String, inicio: Instant, fin: Option[Instant], segundos: Long)
+/** Suma de los temporizadores de una tarea; `mio` indica si corre el de quien consulta. */
+case class TiempoTarea(segundos: Long = 0, activos: Int = 0, mio: Boolean = false)
 case class Tarea(id: Int, descripcion: String, responsableSub: String, responsableNombre: String, creadorSub: String,
-                 estado: String, vinculo: Option[VinculoTarea], version: Int, creadaEn: Instant)
+                 estado: String, vinculo: Option[VinculoTarea], version: Int, creadaEn: Instant,
+                 prioridad: String, fechaLimite: Option[LocalDate], tiempo: TiempoTarea = TiempoTarea())
 case class TareaError(status: Int, override val getMessage: String) extends RuntimeException(getMessage)
 
 object EstadoTarea {
@@ -30,11 +38,24 @@ object EstadoTarea {
   }
 }
 
+object PrioridadTarea {
+  val ninguna = "sin_prioridad"
+  val todas: Seq[String] = Seq(ninguna, "baja", "media", "alta", "urgente")
+}
+
 object TareasJson {
+  // El lector de Play también acepta milisegundos y zonas horarias.
+  private implicit val fechaReads: Reads[LocalDate] = Reads.StringReads.flatMapResult { s =>
+    if (s.matches("\\d{4}-\\d{2}-\\d{2}")) Try(LocalDate.parse(s)).fold(_ => JsError("fecha"), JsSuccess(_)) else JsError("fecha")
+  }
   implicit val vinculoFormat: OFormat[VinculoTarea] = Json.format[VinculoTarea]
   implicit val destinoWrites: OWrites[DestinoTarea] = Json.writes[DestinoTarea]
   implicit val crearReads: Reads[CrearTarea] = Json.reads[CrearTarea]
+  implicit val editarReads: Reads[EditarTarea] = Json.reads[EditarTarea]
   implicit val asignarReads: Reads[AsignarTarea] = Json.reads[AsignarTarea]
   implicit val estadoReads: Reads[CambiarEstadoTarea] = Json.reads[CambiarEstadoTarea]
+  implicit val moverReads: Reads[MoverTarea] = Json.reads[MoverTarea]
   implicit val eventoWrites: OWrites[EventoTarea] = Json.writes[EventoTarea]
+  implicit val registroTiempoWrites: OWrites[RegistroTiempo] = OWrites(r =>
+    Json.obj("usuarioNombre" -> r.usuarioNombre, "inicio" -> r.inicio, "fin" -> r.fin, "segundos" -> r.segundos))
 }

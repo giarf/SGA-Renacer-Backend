@@ -1049,6 +1049,27 @@ Un administrador puede dar a un miembro acceso a un evento, a una campaña o a u
 
 Pruebas: `AccesosIntegrationSpec`, con una base desechable en `ACCESOS_TEST_JDBC_URL`.
 
+### Tareas (`/api/tareas`, miembros y administradores)
+
+| Método | Endpoint | Descripción |
+|--------|----------|-------------|
+| `GET` | `/api/tareas` | Lista. Query: `estado` y `prioridad` (varios separados por coma), `orden` (`reciente` o `posicion`), `mias`, `q`, `responsable`, `limite`, `offset` |
+| `POST` | `/api/tareas` | `{ descripcion, responsableId, vinculo, prioridad?, fechaLimite? }` |
+| `GET` | `/api/tareas/:id` | Detalle con `historial` y `tiempos` |
+| `PUT` | `/api/tareas/:id` | `{ descripcion, prioridad, fechaLimite, version }`; reemplaza los tres campos. Solo quien la creó o un admin |
+| `PUT` | `/api/tareas/:id/responsable` | `{ responsableId, version }`. Solo quien la creó o un admin |
+| `PUT` | `/api/tareas/:id/estado` | `{ estado, version }`; queda arriba de la columna |
+| `PUT` | `/api/tareas/:id/mover` | `{ estado, version, antesDe, despuesDe }`; como máximo una referencia, y sin ninguna queda arriba |
+| `POST` | `/api/tareas/:id/temporizador/iniciar` y `/detener` | Temporizador propio, sin cuerpo |
+| `GET` | `/api/tareas/:id/destino`, `/tipos`, `/destinos`, `/responsables` | Registro vinculado y datos para los formularios |
+
+- Estados: `pendiente` (se muestra como «Por hacer»), `en_curso`, `lista_para_verificar` y `cerrada`. Prioridades: `sin_prioridad`, `baja`, `media`, `alta` y `urgente`. `fechaLimite`: `AAAA-MM-DD` o null.
+- El orden del tablero es el mismo para todos. Reordenar dentro de una columna no sube `version` ni queda en el historial; cambiar de columna sí. Si la tarea de referencia no existe, no es visible o está en otra columna, responde `409`.
+- Cada persona tiene como máximo un temporizador activo: iniciar otro detiene el anterior. Cerrar una tarea detiene todos los suyos y reasignarla, el del responsable anterior.
+- Tablas `tarea`, `tarea_evento` y `tarea_tiempo` (`tareas.sql`, se crean y actualizan al arrancar).
+
+Pruebas: `TareasIntegrationSpec`, con una base desechable en `TAREAS_TEST_JDBC_URL`.
+
 ### Usuarios (`/api/usuarios`, solo administradores)
 
 | Método | Endpoint | Descripción |

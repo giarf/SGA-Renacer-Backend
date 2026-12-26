@@ -96,6 +96,16 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(!campana.permitida(Some(miembro)) && campana.permitida(Some(miembro.copy(accesos = AccesosUsuario(campanas = Set(8))))))
   }
 
+  test("las rutas del tablero de tareas se publican descritas y para cualquier miembro") {
+    val tareas = new cl.familiarenacer.sga.api.routes.TareasRoutes(null, () => Nil, _ => None)(castor.Context.Simple.global, cask.util.Logger.Console.globalLogger)
+    val ops = OperacionesApi.desde(Seq(tareas)).map(o => s"${o.metodo} ${o.ruta}" -> o).toMap
+    assert(ops.values.forall(_.requisito == Requisito.Operador))
+    assert((ops("PUT /api/tareas/:id").ejemplo.get \ "prioridad").as[String] == "alta")
+    assert((ops("PUT /api/tareas/:id/mover").ejemplo.get \ "antesDe").as[Int] == 15)
+    for (accion <- Seq("iniciar", "detener")) assert(ops(s"POST /api/tareas/:id/temporizador/$accion").descripcion.contains("temporizador"))
+    assert(ops("POST /api/tareas").descripcion.contains("por hacer"))
+  }
+
   test("quien_soy informa el rol y lo compartido") {
     val invitado = miembro.copy(accesos = AccesosUsuario(Set("familias"), Set(4), Set(8)))
     assert((ok("quien_soy", Json.obj(), invitado) \ "compartido").as[JsObject] ==

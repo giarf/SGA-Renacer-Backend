@@ -79,6 +79,9 @@ class AutenticacionSpec extends AnyFunSuite {
     assert(Autenticacion.requisito("GET", "/api/personas/12") == entidades)
     assert(Autenticacion.requisito("POST", "/api/ingresos/donacion-bienes") == Operador)
     assert(Autenticacion.requisito("POST", "/api/solicitudes") == Operador)
+    for ((metodo, ruta) <- Seq("PUT" -> "/api/tareas/3", "PUT" -> "/api/tareas/3/mover",
+      "POST" -> "/api/tareas/3/temporizador/iniciar", "POST" -> "/api/tareas/3/temporizador/detener"))
+      assert(Autenticacion.requisito(metodo, ruta) == Operador, ruta)
     assert(Autenticacion.requisito("POST", "/api/solicitudes/3/entregar") == Admin)
     assert(Autenticacion.requisito("POST", "/api/ingresos/3/anular") == Admin)
     assert(Autenticacion.requisito("PUT", "/api/ingresos/3") == Admin)

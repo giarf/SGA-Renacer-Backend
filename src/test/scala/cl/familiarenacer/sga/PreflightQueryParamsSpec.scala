@@ -43,6 +43,7 @@ class PreflightQueryParamsSpec extends AnyFunSuite with BeforeAndAfterAll {
       "/api/entidades", "/api/entidades?q=juan", "/api/entidades?q=juan%20l%C3%B3pez&tipo=PersonaNatural",
       "/api/entidades?q=12.345.678-K", "/api/entidades/existe-rut?rut=1-9", "/api/catalogo/buscar?q=manta",
       "/api/tareas?q=&responsable=&estado=pendiente%2Cen_curso&mias=true&limite=21&offset=0",
+      "/api/tareas?estado=pendiente&prioridad=alta%2Curgente&orden=posicion&limite=100",
       "/api/tareas/destinos?tipo=campana&q=navidad"
     )) {
       val r = send("OPTIONS", path, "Origin" -> origin, "Access-Control-Request-Method" -> "GET",
