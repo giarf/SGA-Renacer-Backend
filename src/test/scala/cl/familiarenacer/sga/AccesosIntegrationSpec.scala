@@ -177,6 +177,50 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert((completo \ "telefono").as[String] == "+56911111111" && (completo \ "observaciones").as[String] == "Dato privado")
   }
 
+  test("los cambios en conjunto exigen el acceso de ese evento o campaña, y el MCP muestra los conflictos") {
+    limpiar(); val evento = nuevoEvento(); val otroEvento = nuevoEvento(); val campana = nuevaCampana(); val otraCampana = nuevaCampana()
+    ok(compartir("evento_asistencia", Some(evento)), 201); ok(compartir("campana", Some(campana)), 201)
+    def participante(c: Int, persona: Int) = id(ok(pedir("jefa", "POST", s"/campanas/$c/participantes", Json.obj("beneficiarioId" -> persona)), 201))
+    def columna(c: Int) = (ok(pedir("jefa", "GET", s"/campanas/$c")) \ "columnas").as[List[JsObject]].find(k => (k \ "clave").asOpt[String].contains("recibido")).map(id).get
+    val p = participante(campana, 1); val p2 = participante(campana, 2); val ajeno = participante(otraCampana, 1)
+    def cuerpo(col: Int, version: Int, filas: Int*) = Json.obj("columnaId" -> col, "columnaVersion" -> 1,
+      "celdas" -> filas.map(f => Json.obj("participanteId" -> f, "valor" -> true, "version" -> version)))
+    val ruta = s"/campanas/$campana/valores-lote"
+    val guardadas = (ok(pedir("ana", "PUT", ruta, cuerpo(columna(campana), 0, p, p2))) \ "celdas").as[List[JsObject]]
+    assert(guardadas.map(_ - "actualizadoEn") == List(p, p2).map(f => Json.obj("participanteId" -> f, "valor" -> true, "version" -> 1)))
+    assert(guardadas.forall(c => Instant.parse((c \ "actualizadoEn").as[String]).isBefore(Instant.now().plusSeconds(5))))
+    // Sin acceso, o con acceso a otra campaña: no llega a nada ajeno.
+    assert(pedir("beto", "PUT", ruta, cuerpo(columna(campana), 1, p)).status == 403)
+    assert(pedir("ana", "PUT", s"/campanas/$otraCampana/valores-lote", cuerpo(columna(otraCampana), 0, ajeno)).status == 403)
+    assert(pedir("ana", "PUT", ruta, cuerpo(columna(otraCampana), 0, ajeno)).status == 404)
+    val r = pedir("ana", "PUT", ruta, cuerpo(columna(campana), 0, ajeno, p))
+    val conflictos = Json.arr(Json.obj("participanteId" -> ajeno, "motivo" -> "no_existe"), Json.obj("participanteId" -> p, "motivo" -> "cambio"))
+    assert(r.status == 409 && (r.json.get \ "conflictos").get == conflictos && (r.json.get \ "error").as[String].nonEmpty)
+    val vieja = pedir("ana", "PUT", ruta, cuerpo(columna(campana), 1, p) ++ Json.obj("columnaVersion" -> 2))
+    assert(vieja.status == 409 && (vieja.json.get \ "conflictos").isEmpty)
+    assert(pedir("ana", "PUT", ruta, Json.obj("columnaId" -> 1)).status == 400)
+
+    def asistente(ev: Int) = id(ok(pedir("jefa", "POST", s"/asistencia/eventos/$ev/personas", Json.obj("personaId" -> 1)), 201))
+    def columnaDe(ev: Int) = id(ok(pedir("jefa", "POST", s"/asistencia/eventos/$ev/columnas", Json.obj("nombre" -> "Colación", "tipo" -> "boolean")), 201))
+    val a = asistente(evento); val otro = asistente(otroEvento); val col = columnaDe(evento); val otraCol = columnaDe(otroEvento)
+    def lote(c: Int, fila: Int) = Json.obj("columnaId" -> c, "celdas" -> Json.arr(Json.obj("asistenciaId" -> fila, "valor" -> true, "version" -> 0)))
+    ok(pedir("ana", "PUT", s"/asistencia/eventos/$evento/valores-lote", lote(col, a)))
+    assert(pedir("beto", "PUT", s"/asistencia/eventos/$evento/valores-lote", lote(col, a)).status == 403)
+    assert(pedir("ana", "PUT", s"/asistencia/eventos/$otroEvento/valores-lote", lote(otraCol, otro)).status == 403)
+    assert(pedir("ana", "PUT", s"/asistencia/eventos/$evento/valores-lote", lote(otraCol, a)).status == 404)
+    assert((pedir("ana", "PUT", s"/asistencia/eventos/$evento/valores-lote", lote(col, otro)).json.get \ "conflictos").get == Json.arr(Json.obj("asistenciaId" -> otro, "motivo" -> "no_existe")))
+
+    def mcp(quien: String, version: Int, filas: Int*): (Boolean, String) = {
+      val args = Json.obj("metodo" -> "PUT", "ruta" -> s"/api$ruta", "cuerpo" -> cuerpo(columna(campana), version, filas: _*))
+      val res = ok(e.enviar(PeticionApi("POST", "/mcp", json = Some(Json.obj("jsonrpc" -> "2.0", "id" -> 1, "method" -> "tools/call",
+        "params" -> Json.obj("name" -> "modificar_api", "arguments" -> args))), autorizacion = Some(s"Bearer $quien")))) \ "result"
+      ((res \ "isError").as[Boolean], (res \ "content" \ 0 \ "text").as[String])
+    }
+    val (fallo, texto) = mcp("ana", 0, ajeno, p)
+    assert(fallo && texto.startsWith("409: No se guardó ningún cambio") && texto.contains(s"Conflictos (2): ${Json.stringify(conflictos)}"))
+    assert(mcp("beto", 1, p)._2.startsWith("403") && !mcp("ana", 1, p, p2)._1)
+  }
+
   test("vencer o sacar corta el acceso en la siguiente petición") {
     limpiar(); val campana = nuevaCampana(); val ruta = s"/campanas/$campana"
     val futuro = Instant.now().plusSeconds(3600).toString

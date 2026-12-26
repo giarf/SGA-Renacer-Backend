@@ -1049,6 +1049,22 @@ Un administrador puede dar a un miembro acceso a un evento, a una campaña o a u
 
 Pruebas: `AccesosIntegrationSpec`, con una base desechable en `ACCESOS_TEST_JDBC_URL`.
 
+### Cambios en conjunto en campañas y asistencia
+
+| Método | Endpoint | Cuerpo |
+|--------|----------|--------|
+| `PUT` | `/api/campanas/:id/valores-lote` | `{ columnaId, columnaVersion, celdas: [{ participanteId, padrinoId?, valor, version }] }` |
+| `PUT` | `/api/asistencia/eventos/:eventoId/valores-lote` | `{ columnaId, celdas: [{ asistenciaId, valor, version }] }` |
+
+- Guardan de 1 a 2000 celdas de una misma columna, sin repetir, **todas o ninguna**, con los mismos permisos que editar una celda. Devuelven `{ celdas }` con las versiones nuevas (y `actualizadoEn` en campañas).
+- `version` es la que se está viendo (0 si la celda está vacía). Cada celda lleva su valor: Deshacer es el mismo llamado con los valores anteriores y las versiones devueltas.
+- Si alguna celda no se puede guardar responde `409` con `{ error, conflictos: [{ participanteId o asistenciaId, padrinoId?, motivo }] }` y todas las que fallan. Motivos: `cambio` (otra versión), `no_existe` (la fila), `sin_padrino` (marcar ficha enviada o agradecimiento sin padrino) y `padrino_no_existe`.
+- Valor inválido: `400`. Columna borrada: `404`. Columna con otra versión o campaña cerrada: `409` sin `conflictos`.
+- Campañas admite columnas `boolean`, `text`, `number`, `select` y `rating`; `whatsapp` y `ficha` responden `400`.
+- En las columnas por padrino, `padrinoId` es obligatorio si el participante tiene padrino, también para el principal; sin él la celda es un conflicto `cambio`. En las demás columnas no se envía (`400`).
+
+Pruebas: `CampanasIntegrationSpec` (`CAMPANAS_TEST_JDBC_URL`), `AsistenciaIntegrationSpec` (`ASISTENCIA_TEST_JDBC_URL`) y `AccesosIntegrationSpec`.
+
 ### Tareas (`/api/tareas`, miembros y administradores)
 
 | Método | Endpoint | Descripción |

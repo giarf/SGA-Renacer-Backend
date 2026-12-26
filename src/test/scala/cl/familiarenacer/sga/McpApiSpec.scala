@@ -109,6 +109,26 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(ops("POST /api/tareas").descripcion.contains("por hacer"))
   }
 
+  test("los cambios en conjunto se publican descritos y con ejemplo, con el permiso de su registro") {
+    implicit val cc: castor.Context = castor.Context.Simple.global
+    implicit val log: cask.Logger = cask.util.Logger.Console.globalLogger
+    val ops = OperacionesApi.desde(Seq(new cl.familiarenacer.sga.api.routes.CampanasRoutes(null), new cl.familiarenacer.sga.api.routes.AsistenciaRoutes(null)))
+      .filter(_.ruta.endsWith("/valores-lote"))
+    assert(ops.map(o => o.metodo -> o.requisito).toSet == Set("PUT" -> Requisito.Registro("campana", 1), "PUT" -> Requisito.Registro("evento_asistencia", 1)))
+    assert(ops.forall(o => o.descripcion.contains("todas o ninguna") && (o.ejemplo.get \ "celdas").as[List[JsObject]].size == 2))
+  }
+
+  test("un error con muchos conflictos se recorta") {
+    val conflictos = Json.arr() ++ JsArray((1 to 2000).map(n => Json.obj("participanteId" -> n, "motivo" -> "cambio")))
+    val cliente = new ClienteApi {
+      def enviar(p: PeticionApi) = RespuestaApi(409, "application/json", Json.obj("error" -> "Nada", "conflictos" -> conflictos).toString.getBytes(UTF_8))
+    }
+    val r = new ServidorMcp(new HerramientasApi(() => OperacionesApi.desde(Seq(rutas)), cliente).herramientas)
+      .llamar("modificar_api", Json.obj("metodo" -> "POST", "ruta" -> "/api/campanas", "cuerpo" -> Json.obj()), ctx(admin)).get
+    val texto = (r \ "content" \ 0 \ "text").as[String]
+    assert(texto.startsWith("409: Nada\nConflictos (2000): [") && texto.endsWith("y 1500 más.") && texto.length < HerramientasApi.maxCaracteres)
+  }
+
   test("quien_soy informa el rol y lo compartido") {
     val invitado = miembro.copy(accesos = AccesosUsuario(Set("familias"), Set(4), Set(8)))
     assert((ok("quien_soy", Json.obj(), invitado) \ "compartido").as[JsObject] ==

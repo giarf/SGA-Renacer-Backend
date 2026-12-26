@@ -10,6 +10,7 @@ import scala.util.control.NonFatal
 
 class AsistenciaRoutes(repo: AsistenciaRepository)(implicit cc: castor.Context, log: cask.Logger) extends cask.Routes with ApiSupport {
   private def safely(f: => cask.Response[String]): cask.Response[String] = try f catch {
+    case e: AsistenciaError if e.conflictos.nonEmpty => respond(Json.obj("error" -> e.mensaje, "conflictos" -> e.conflictos), e.status)
     case e: AsistenciaError => respond(Json.obj("error" -> e.mensaje), e.status)
     case _: JsResultException => respond(Json.obj("error" -> "Revisa los datos enviados y la fecha del evento."), 400)
     case _: com.fasterxml.jackson.core.JsonProcessingException => respond(Json.obj("error" -> "El contenido enviado no es válido."), 400)
@@ -34,6 +35,8 @@ class AsistenciaRoutes(repo: AsistenciaRepository)(implicit cc: castor.Context, 
   def columnaOptions(eventoId: Int, columnaId: Int) = corsOptions()
   @cask.options("/api/asistencia/eventos/:eventoId/personas/:asistenciaId/valores/:columnaId")
   def valorOptions(eventoId: Int, asistenciaId: Int, columnaId: Int) = corsOptions()
+  @cask.options("/api/asistencia/eventos/:eventoId/valores-lote")
+  def valoresLoteOptions(eventoId: Int) = corsOptions()
 
   @cask.get("/api/asistencia/eventos")
   def listar() = safely { respond(Json.toJson(repo.listar().filter(e => Autenticacion.tieneRegistro(TipoAcceso.Evento, e.id)))) }
@@ -77,6 +80,11 @@ class AsistenciaRoutes(repo: AsistenciaRepository)(implicit cc: castor.Context, 
   @cask.put("/api/asistencia/eventos/:eventoId/personas/:asistenciaId/valores/:columnaId")
   def guardarValor(eventoId: Int, asistenciaId: Int, columnaId: Int, request: cask.Request) = safely {
     respond(Json.toJson(repo.guardarValor(eventoId, asistenciaId, columnaId, Json.parse(request.text()).as[GuardarValorAsistencia])))
+  }
+
+  @cask.put("/api/asistencia/eventos/:eventoId/valores-lote")
+  def guardarLote(eventoId: Int, request: cask.Request) = safely {
+    respond(Json.obj("celdas" -> repo.guardarLote(eventoId, Json.parse(request.text()).as[GuardarLoteAsistencia])))
   }
 
   initialize()

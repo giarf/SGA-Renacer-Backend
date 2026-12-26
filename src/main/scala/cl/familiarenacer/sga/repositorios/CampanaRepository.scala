@@ -352,37 +352,44 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
   def guardarValor(id: Int, participanteId: Int, columnaId: Int, body: GuardarValorAsistencia): ValorCampana =
     guardarCelda(id, participanteId, columnaId, GuardarCeldaCampana(body.valor, body.version))
 
+  private case class ColumnaCelda(tipo: String, clave: Option[String], mensaje: String, destinatario: String, version: Int, opcionesJson: String, porPadrino: Boolean) {
+    lazy val opciones: Set[String] = Json.parse(opcionesJson).as[List[OpcionCampana]].map(_.id).toSet
+    /** Marcar un envío al padrino exige que el participante tenga uno. */
+    def exigePadrino(valor: JsValue): Boolean =
+      (clave.exists(Set("ficha_enviada", "agradecimiento")) && valor == JsBoolean(true)) ||
+        (tipo == "whatsapp" && destinatario == "colaborador" && (valor \ "enviado").as[Boolean])
+  }
+  /** Bloquea la columna para que no cambie ni se borre mientras se guarda. */
+  private def columnaCelda(c: Connection, id: Int, columnaId: Int): ColumnaCelda =
+    query(c, "SELECT tipo, clave, mensaje, destinatario, version, opciones, por_padrino FROM campana_columna WHERE campana_id = ? AND id = ? FOR SHARE", id, columnaId)(rs =>
+      ColumnaCelda(rs.getString(1), Option(rs.getString(2)), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getString(6), rs.getBoolean(7)))
+      .headOption.getOrElse(throw CampanaError(404, "La columna ya no existe."))
+  private def validarCelda(columna: ColumnaCelda, valor: JsValue, columnaVersion: Option[Int]): Unit = columna.tipo match {
+    case "ficha" => throw CampanaError(400, "Esta columna muestra un dato de la ficha; edítalo en la ficha de la persona.")
+    case "whatsapp" =>
+      CampanaMensaje.validar(valor)
+      if (!columnaVersion.contains(columna.version)) conflict()
+      if ((valor \ "texto").as[String] != columna.mensaje) throw CampanaError(409, "El mensaje cambió. Actualiza la campaña.")
+    case "select" =>
+      if (!columnaVersion.contains(columna.version)) conflict()
+      if (valor != JsNull && !valor.asOpt[String].exists(columna.opciones)) throw CampanaError(400, "Selecciona una opción válida.")
+    case "rating" =>
+      if (valor != JsNull && !valor.asOpt[Int].exists(n => n >= 0 && n <= 5))
+        throw CampanaError(400, "La calificación debe ser un entero entre 0 y 5.")
+    case tipo => AsistenciaValidacion.valor(tipo, valor)
+  }
+
   def guardarCelda(id: Int, participanteId: Int, columnaId: Int, body: GuardarCeldaCampana): ValorCampana = transaction { c =>
     version(body.version); editable(c, id)
-    val columna = query(c, "SELECT tipo, clave, mensaje, destinatario, version, opciones, por_padrino FROM campana_columna WHERE campana_id = ? AND id = ? FOR SHARE", id, columnaId)(rs => (rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getInt(5), rs.getString(6), rs.getBoolean(7)))
-      .headOption.getOrElse(throw CampanaError(404, "La columna ya no existe."))
-    if (columna._1 == "ficha") throw CampanaError(400, "Esta columna muestra un dato de la ficha; edítalo en la ficha de la persona.")
-    columna._1 match {
-      case "whatsapp" => CampanaMensaje.validar(body.valor)
-      case "select" =>
-        if (!body.columnaVersion.contains(columna._5)) conflict()
-        val opciones = Json.parse(columna._6).as[List[OpcionCampana]]
-        if (body.valor != JsNull && !body.valor.asOpt[String].exists(v => opciones.exists(_.id == v)))
-          throw CampanaError(400, "Selecciona una opción válida.")
-      case "rating" =>
-        if (body.valor != JsNull && !body.valor.asOpt[Int].exists(n => n >= 0 && n <= 5))
-          throw CampanaError(400, "La calificación debe ser un entero entre 0 y 5.")
-      case tipo => AsistenciaValidacion.valor(tipo, body.valor)
-    }
-    if (columna._1 == "whatsapp") {
-      if (!body.columnaVersion.contains(columna._5)) conflict()
-      if ((body.valor \ "texto").as[String] != columna._3) throw CampanaError(409, "El mensaje cambió. Actualiza la campaña.")
-    }
+    val columna = columnaCelda(c, id, columnaId)
+    validarCelda(columna, body.valor, body.columnaVersion)
     val padrino = query(c, "SELECT padrino_id FROM campana_participante WHERE campana_id = ? AND id = ? FOR SHARE", id, participanteId)(rs => Option(rs.getObject(1)).map(_ => rs.getInt(1)))
       .headOption.getOrElse(throw CampanaError(404, "El participante ya no existe."))
-    if (Set("ficha_enviada", "agradecimiento").contains(columna._2) && body.valor == JsBoolean(true) && padrino.isEmpty)
-      throw CampanaError(400, "Asigna un padrino antes de marcar el envío.")
-    if (columna._1 == "whatsapp" && columna._4 == "colaborador" && (body.valor \ "enviado").as[Boolean] && padrino.isEmpty)
-      throw CampanaError(400, "Asigna un padrino antes de marcar el envío.")
+    if (padrino.isEmpty && columna.exigePadrino(body.valor)) throw CampanaError(400, "Asigna un padrino antes de marcar el envío.")
     // En columnas por padrino, el valor de un padrino adicional se guarda aparte; el del principal, como siempre.
     val adicional = body.padrinoId.filterNot(padrino.contains)
     adicional.foreach { pid =>
-      if (!columna._7) throw CampanaError(400, "Esta columna tiene un solo valor por beneficiario.")
+      if (!columna.porPadrino) throw CampanaError(400, "Esta columna tiene un solo valor por beneficiario.")
       if (!adicionales(c, id, participanteId).contains(pid)) throw CampanaError(409, "Esa persona ya no es padrino ni madrina de este participante. Actualiza la campaña.")
     }
     val result = adicional match {
@@ -403,4 +410,75 @@ class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSour
   }
   private def readValor(valor: JsValue)(rs: ResultSet): ValorCampana =
     ValorCampana(valor, rs.getInt("version"), rs.getTimestamp("actualizado_en").toInstant.toString)
+
+  /**
+   * Guarda varias celdas de una columna, todas o ninguna. Si alguna no se puede, el error las trae todas en `conflictos`.
+   * En columnas por padrino se exige decir de qué padrino es cada valor, para no dejarle a uno lo que se vio de otro.
+   */
+  def guardarLote(id: Int, body: GuardarLoteCampana): List[CeldaGuardadaCampana] = {
+    AsistenciaValidacion.lote(body.celdas.map(celda => (celda.participanteId, celda.padrinoId)))
+    body.celdas.foreach(celda => version(celda.version))
+    transaction { c =>
+      editable(c, id)
+      val columna = columnaCelda(c, id, body.columnaId)
+      if (Set("whatsapp", "ficha").contains(columna.tipo)) throw CampanaError(400, "Esta columna no admite cambios en conjunto.")
+      if (columna.version != body.columnaVersion) throw CampanaError(409, "La columna cambió. Actualiza la campaña y revisa los datos antes de guardar.")
+      if (!columna.porPadrino && body.celdas.exists(_.padrinoId.nonEmpty)) throw CampanaError(400, "Esta columna tiene un solo valor por beneficiario.")
+      body.celdas.foreach(celda => validarCelda(columna, celda.valor, Some(body.columnaVersion)))
+
+      val ids = c.createArrayOf("integer", body.celdas.map(_.participanteId).distinct.map(Int.box).toArray)
+      // guardarCelda y los cambios de padrino también bloquean estas filas: con este bloqueo nadie más cambia sus celdas.
+      // En orden de id, dos lotes no se cruzan.
+      val principales = query(c, "SELECT id, padrino_id FROM campana_participante WHERE campana_id = ? AND id = ANY(?) ORDER BY id FOR NO KEY UPDATE", id, ids)(rs =>
+        rs.getInt(1) -> Option(rs.getObject(2)).map(_ => rs.getInt(2))).toMap
+      val adicionales = if (!columna.porPadrino) Set.empty[(Int, Int)] else
+        query(c, "SELECT participante_id, padrino_id FROM campana_padrino_adicional WHERE campana_id = ? AND participante_id = ANY(?)", id, ids)(rs => (rs.getInt(1), rs.getInt(2))).toSet
+      // Clave de cada celda guardada: participante y padrino adicional (None = la del principal, en campana_valor).
+      def destino(celda: CeldaLoteCampana): (Int, Option[Int]) =
+        (celda.participanteId, celda.padrinoId.filterNot(principales.get(celda.participanteId).flatten.contains))
+      val versiones: Map[(Int, Option[Int]), Int] = (
+        query(c, "SELECT participante_id, version FROM campana_valor WHERE campana_id = ? AND columna_id = ? AND participante_id = ANY(?)", id, body.columnaId, ids)(rs =>
+          (rs.getInt(1), Option.empty[Int]) -> rs.getInt(2)) ++
+        (if (!columna.porPadrino) Nil else
+          query(c, "SELECT participante_id, padrino_id, version FROM campana_valor_padrino WHERE campana_id = ? AND columna_id = ? AND participante_id = ANY(?)", id, body.columnaId, ids)(rs =>
+            (rs.getInt(1), Option(rs.getInt(2))) -> rs.getInt(3)))).toMap
+
+      def motivo(celda: CeldaLoteCampana): Option[String] = principales.get(celda.participanteId) match {
+        case None => Some("no_existe")
+        case Some(None) if columna.exigePadrino(celda.valor) => Some("sin_padrino")
+        case Some(principal) =>
+          val adicional = destino(celda)._2
+          if (adicional.exists(pid => !adicionales((celda.participanteId, pid)))) Some("padrino_no_existe")
+          // Quien no indica padrino vio al participante sin ninguno.
+          else if (columna.porPadrino && principal.nonEmpty && celda.padrinoId.isEmpty) Some("cambio")
+          else if (versiones.getOrElse(destino(celda), 0) != celda.version) Some("cambio")
+          else None
+      }
+      def fallar(conflictos: List[ConflictoLoteCampana]): Unit = if (conflictos.nonEmpty)
+        throw CampanaError(409, AsistenciaValidacion.mensajeConflictos(conflictos.size, body.celdas.size), conflictos)
+      fallar(body.celdas.flatMap(celda => motivo(celda).map(ConflictoLoteCampana(celda.participanteId, celda.padrinoId, _))))
+
+      val (delPrincipal, deAdicionales) = body.celdas.partition(destino(_)._2.isEmpty)
+      val guardadas = escribirLote(c, id, body.columnaId, delPrincipal, adicional = false) ++ escribirLote(c, id, body.columnaId, deAdicionales, adicional = true)
+      fallar(body.celdas.filterNot(celda => guardadas.contains(destino(celda))).map(celda => ConflictoLoteCampana(celda.participanteId, celda.padrinoId, "cambio")))
+      body.celdas.map { celda =>
+        val (nueva, actualizadoEn) = guardadas(destino(celda))
+        CeldaGuardadaCampana(celda.participanteId, celda.padrinoId, celda.valor, nueva, actualizadoEn)
+      }
+    }
+  }
+  /** Escribe de una vez las celdas de los principales o las de los adicionales; devuelve versión y fecha de las que calzaron. */
+  private def escribirLote(c: Connection, id: Int, columnaId: Int, celdas: List[CeldaLoteCampana], adicional: Boolean): Map[(Int, Option[Int]), (Int, String)] =
+    if (celdas.isEmpty) Map.empty else {
+      val (tabla, padrino) = if (adicional) ("campana_valor_padrino", ", padrino_id") else ("campana_valor", "")
+      def enteros(valores: List[Option[Int]]) = c.createArrayOf("integer", valores.map(_.map(Int.box).orNull).toArray)
+      query(c, s"""INSERT INTO $tabla(campana_id, columna_id, participante_id$padrino, valor, version)
+        SELECT ?, ?, x.participante_id$padrino, x.valor::jsonb, x.version + 1
+        FROM unnest(?::integer[], ?::integer[], ?::text[], ?::integer[]) AS x(participante_id, padrino_id, valor, version)
+        ON CONFLICT (campana_id, participante_id, columna_id$padrino) DO UPDATE SET valor = EXCLUDED.valor, version = EXCLUDED.version, actualizado_en = CURRENT_TIMESTAMP
+        WHERE $tabla.version = EXCLUDED.version - 1 RETURNING *""", id, columnaId, enteros(celdas.map(celda => Some(celda.participanteId))), enteros(celdas.map(_.padrinoId)),
+        c.createArrayOf("text", celdas.map(celda => Json.stringify(celda.valor)).toArray), enteros(celdas.map(celda => Some(celda.version)))) { rs =>
+        (rs.getInt("participante_id"), if (adicional) Some(rs.getInt("padrino_id")) else None) -> (rs.getInt("version"), rs.getTimestamp("actualizado_en").toInstant.toString)
+      }.toMap
+    }
 }

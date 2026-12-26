@@ -109,11 +109,15 @@ class AsistenciaRepository(openConnection: () => Connection = () => DB.ctx.dataS
       throw AsistenciaError(404, "La columna ya no existe.")
   }
 
-  def guardarValor(eventoId: Int, asistenciaId: Int, columnaId: Int, body: GuardarValorAsistencia): ValorAsistencia = transaction { conn =>
-    if (body.version < 0 || body.version == Int.MaxValue) throw AsistenciaError(400, "Versión inválida.")
-    val tipo = query(conn, "SELECT tipo FROM asistencia_columna WHERE evento_id = ? AND id = ? FOR SHARE", eventoId, columnaId)(_.getString(1))
+  private def version(v: Int): Unit = if (v < 0 || v == Int.MaxValue) throw AsistenciaError(400, "Versión inválida.")
+  /** Bloquea la columna para que no se borre mientras se guarda, y devuelve su tipo. */
+  private def tipoColumna(conn: Connection, eventoId: Int, columnaId: Int): String =
+    query(conn, "SELECT tipo FROM asistencia_columna WHERE evento_id = ? AND id = ? FOR SHARE", eventoId, columnaId)(_.getString(1))
       .headOption.getOrElse(throw AsistenciaError(404, "La columna ya no existe."))
-    AsistenciaValidacion.valor(tipo, body.valor)
+
+  def guardarValor(eventoId: Int, asistenciaId: Int, columnaId: Int, body: GuardarValorAsistencia): ValorAsistencia = transaction { conn =>
+    version(body.version)
+    AsistenciaValidacion.valor(tipoColumna(conn, eventoId, columnaId), body.valor)
     if (query(conn, "SELECT id FROM asistencia_persona WHERE evento_id = ? AND id = ? FOR SHARE", eventoId, asistenciaId)(_.getInt(1)).isEmpty)
       throw AsistenciaError(404, "Esta persona ya no está en la asistencia.")
     // Compare-and-set per cell: unrelated edits merge, stale edits never silently overwrite.
@@ -128,5 +132,35 @@ class AsistenciaRepository(openConnection: () => Connection = () => DB.ctx.dataS
     }
     ValorAsistencia(body.valor, versions.headOption.getOrElse(throw AsistenciaError(409,
       "Otra persona modificó esta casilla. Revisa el valor actualizado antes de volver a guardar.")))
+  }
+
+  /** Guarda varias celdas de una columna, todas o ninguna. Si alguna no se puede, el error las trae todas en `conflictos`. */
+  def guardarLote(eventoId: Int, body: GuardarLoteAsistencia): List[CeldaLoteAsistencia] = {
+    AsistenciaValidacion.lote(body.celdas.map(_.asistenciaId))
+    body.celdas.foreach(celda => version(celda.version))
+    transaction { conn =>
+      val tipo = tipoColumna(conn, eventoId, body.columnaId)
+      body.celdas.foreach(celda => AsistenciaValidacion.valor(tipo, celda.valor))
+      val ids = conn.createArrayOf("integer", body.celdas.map(celda => Int.box(celda.asistenciaId)).toArray)
+      // guardarValor toma estas filas con FOR SHARE: con este bloqueo nadie más cambia sus celdas. En orden de id, dos lotes no se cruzan.
+      val existentes = query(conn, "SELECT id FROM asistencia_persona WHERE evento_id = ? AND id = ANY(?) ORDER BY id FOR NO KEY UPDATE", eventoId, ids)(_.getInt(1)).toSet
+      val versiones = query(conn, "SELECT asistencia_id, version FROM asistencia_valor WHERE evento_id = ? AND columna_id = ? AND asistencia_id = ANY(?)",
+        eventoId, body.columnaId, ids)(rs => rs.getInt(1) -> rs.getInt(2)).toMap
+      def fallar(conflictos: List[ConflictoLoteAsistencia]): Unit = if (conflictos.nonEmpty)
+        throw AsistenciaError(409, AsistenciaValidacion.mensajeConflictos(conflictos.size, body.celdas.size), conflictos)
+      fallar(body.celdas.flatMap { celda =>
+        if (!existentes(celda.asistenciaId)) Some(ConflictoLoteAsistencia(celda.asistenciaId, "no_existe"))
+        else if (versiones.getOrElse(celda.asistenciaId, 0) != celda.version) Some(ConflictoLoteAsistencia(celda.asistenciaId, "cambio"))
+        else None
+      })
+      val guardadas = query(conn, """INSERT INTO asistencia_valor(evento_id, asistencia_id, columna_id, valor, version)
+        SELECT ?, x.id, ?, x.valor::jsonb, x.version + 1 FROM unnest(?::integer[], ?::text[], ?::integer[]) AS x(id, valor, version)
+        ON CONFLICT (evento_id, asistencia_id, columna_id) DO UPDATE SET valor = EXCLUDED.valor, version = EXCLUDED.version
+        WHERE asistencia_valor.version = EXCLUDED.version - 1 RETURNING asistencia_id, version""", eventoId, body.columnaId, ids,
+        conn.createArrayOf("text", body.celdas.map(celda => Json.stringify(celda.valor)).toArray),
+        conn.createArrayOf("integer", body.celdas.map(celda => Int.box(celda.version)).toArray))(rs => rs.getInt(1) -> rs.getInt(2)).toMap
+      fallar(body.celdas.filterNot(celda => guardadas.contains(celda.asistenciaId)).map(celda => ConflictoLoteAsistencia(celda.asistenciaId, "cambio")))
+      body.celdas.map(celda => celda.copy(version = guardadas(celda.asistenciaId)))
+    }
   }
 }

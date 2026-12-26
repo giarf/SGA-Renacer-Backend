@@ -145,6 +145,85 @@ class AsistenciaIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     repo.agregarPersona(event(), 1)
   }
 
+  private def celda(asistenciaId: Int, valor: JsValue, version: Int = 0) = CeldaLoteAsistencia(asistenciaId, valor, version)
+  private def lote(id: Int, columnaId: Int, celdas: CeldaLoteAsistencia*) = repo.guardarLote(id, GuardarLoteAsistencia(columnaId, celdas.toList))
+  private def motivos(f: => Any): List[(Int, String)] = {
+    val e = intercept[AsistenciaError](f); assert(e.status == 409 && e.conflictos.nonEmpty)
+    e.conflictos.map(x => x.asistenciaId -> x.motivo)
+  }
+  private def guardado(id: Int, columnaId: Int): Map[Int, (JsValue, Int)] =
+    repo.detalle(id).asistentes.flatMap(a => a.valores.get(columnaId.toString).map(v => a.id -> (v.valor -> v.version))).toMap
+  /** Evento con n asistentes nuevos, creados directamente en la base. */
+  private def eventoCon(n: Int): (Int, List[Int]) = {
+    val id = event()
+    Using.resource(fixture.get.connect())(c => Using.resource(c.createStatement())(_.execute(s"""WITH e AS (INSERT INTO entidad(rut) SELECT NULL FROM generate_series(1, $n) RETURNING id),
+      p AS (INSERT INTO persona_natural SELECT id, 'Persona ' || id, NULL FROM e RETURNING entidad_id) SELECT count(*) FROM p;
+      INSERT INTO asistencia_persona(evento_id, persona_id) SELECT $id, entidad_id FROM persona_natural ORDER BY entidad_id DESC LIMIT $n""")))
+    (id, repo.detalle(id).asistentes.map(_.id).sorted)
+  }
+
+  test("un lote crea y actualiza celdas de cada tipo, con un valor por celda") {
+    val r = repo; val (id, List(a, b)) = eventoCon(2)
+    for ((tipo, uno, otro, invalido) <- Seq[(String, JsValue, JsValue, JsValue)](("boolean", JsTrue, JsFalse, JsString("sí")),
+      ("text", JsString("Uno"), JsString("Dos"), JsTrue), ("number", JsNumber(1.5), JsNumber(-2), JsString("dos")))) {
+      val col = r.agregarColumna(id, CrearColumnaAsistencia(tipo, tipo))
+      assert(lote(id, col, celda(b, uno), celda(a, otro)) == List(celda(b, uno, 1), celda(a, otro, 1)))
+      r.guardarValor(id, a, col, GuardarValorAsistencia(uno, 1))
+      assert(lote(id, col, celda(a, JsNull, 2), celda(b, otro, 1)) == List(celda(a, JsNull, 3), celda(b, otro, 2)))
+      assert(intercept[AsistenciaError](lote(id, col, celda(a, uno, 3), celda(b, invalido, 2))).status == 400)
+      assert(guardado(id, col) == Map(a -> (JsNull -> 3), b -> (otro -> 2)), tipo)
+    }
+  }
+
+  test("un lote con conflictos no guarda nada, los informa todos y valida límites, repetidas y columna") {
+    val r = repo; val (id, List(a, b, c)) = eventoCon(3); val (otro, List(ajeno)) = eventoCon(1)
+    val col = r.agregarColumna(id, CrearColumnaAsistencia("Colación", "boolean"))
+    r.guardarValor(id, b, col, GuardarValorAsistencia(JsFalse, 0))
+    assert(motivos(lote(id, col, celda(ajeno, JsTrue), celda(b, JsTrue), celda(a, JsTrue), celda(c, JsTrue, 3))) == List(ajeno -> "no_existe", b -> "cambio", c -> "cambio"))
+    assert(guardado(id, col) == Map(b -> (JsFalse -> 1)))
+    def falla(status: Int)(f: => Any) = { val e = intercept[AsistenciaError](f); assert(e.status == status && e.conflictos.isEmpty) }
+    falla(400)(lote(id, col)); falla(400)(lote(id, col, celda(a, JsTrue), celda(a, JsFalse))); falla(400)(lote(id, col, celda(a, JsTrue, -1)))
+    falla(400)(lote(id, col, (1 to 2001).map(n => celda(n, JsTrue)): _*))
+    falla(404)(lote(otro, col, celda(ajeno, JsTrue)))
+    r.quitarColumna(id, col); falla(404)(lote(id, col, celda(a, JsTrue)))
+  }
+
+  test("Deshacer un lote no pisa lo que otra persona cambió entremedio") {
+    val r = repo; val (id, List(a, b)) = eventoCon(2)
+    val col = r.agregarColumna(id, CrearColumnaAsistencia("Nota", "text"))
+    val deshacer = lote(id, col, celda(a, JsString("ok")), celda(b, JsString("ok"))).map(_.copy(valor = JsNull))
+    r.guardarValor(id, b, col, GuardarValorAsistencia(JsString("de otra persona"), 1))
+    assert(motivos(lote(id, col, deshacer: _*)) == List(b -> "cambio") && guardado(id, col)(a) == (JsString("ok") -> 1))
+    lote(id, col, deshacer.filter(_.asistenciaId == a): _*)
+    assert(guardado(id, col) == Map(a -> (JsNull -> 2), b -> (JsString("de otra persona") -> 2)))
+  }
+
+  test("lotes simultáneos con las filas en orden inverso no se bloquean entre sí") {
+    val r = repo; val (id, filas) = eventoCon(300)
+    val una = r.agregarColumna(id, CrearColumnaAsistencia("Una", "number")); val otra = r.agregarColumna(id, CrearColumnaAsistencia("Otra", "number"))
+    for (ronda <- 0 until 10) {
+      concurrently(Seq(() => lote(id, una, filas.map(celda(_, JsNumber(ronda), ronda)): _*), () => lote(id, otra, filas.reverse.map(celda(_, JsNumber(ronda), ronda)): _*)))
+      val col = r.agregarColumna(id, CrearColumnaAsistencia(s"Ronda $ronda", "number"))
+      val resultados = concurrently(Seq(filas -> 1, filas.reverse -> 2).map { case (orden, n) => () =>
+        try { lote(id, col, orden.map(celda(_, JsNumber(n))): _*); 0 } catch { case e: AsistenciaError => assert(e.conflictos.forall(_.motivo == "cambio")); e.conflictos.size }
+      })
+      assert(resultados.sorted == Seq(0, 300) && guardado(id, col).values.toSet.size == 1)
+    }
+    assert(guardado(id, una).values.forall(_._2 == 10) && guardado(id, otra).values.forall(_._2 == 10))
+  }
+
+  test("guarda 2000 celdas en un tiempo razonable") {
+    val r = repo; val (id, filas) = eventoCon(2000)
+    val col = r.agregarColumna(id, CrearColumnaAsistencia("Grande", "text"))
+    for (v <- 0 to 1) {
+      val inicio = System.nanoTime()
+      assert(lote(id, col, filas.map(celda(_, JsString("Recibido"), v)): _*).size == 2000)
+      val ms = (System.nanoTime() - inicio) / 1000000
+      info(s"asistencia, 2000 celdas ${if (v == 0) "nuevas" else "actualizadas"}: $ms ms")
+      assert(ms < 5000)
+    }
+  }
+
   test("rutas HTTP: validación, CORS, detalle sin caché, escritura y eliminación") {
     val repository = repo
     val app = new cask.Main { val allRoutes = Seq(new AsistenciaRoutes(repository)) }
@@ -176,7 +255,12 @@ class AsistenciaIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       val col = (Json.parse(colResponse.body()) \ "id").as[Int]
       assert(request("PUT", s"/$id/personas/$row/valores/$col", """{"valor":true,"version":0}""").statusCode() == 200)
       assert(request("PUT", s"/$id/personas/$row/valores/$col", """{"valor":false,"version":0}""").statusCode() == 409)
-      Seq("", s"/$id", s"/$id/personas", s"/$id/personas/$row", s"/$id/columnas", s"/$id/columnas/$col", s"/$id/personas/$row/valores/$col").foreach { path =>
+      assert(request("PUT", s"/$id/valores-lote", s"""{"columnaId":$col}""").statusCode() == 400)
+      val enLote = request("PUT", s"/$id/valores-lote", s"""{"columnaId":$col,"celdas":[{"asistenciaId":$row,"valor":null,"version":1}]}""")
+      assert(enLote.statusCode() == 200 && Json.parse(enLote.body()) == Json.obj("celdas" -> Json.arr(Json.obj("asistenciaId" -> row, "valor" -> JsNull, "version" -> 2))))
+      val rechazado = request("PUT", s"/$id/valores-lote", s"""{"columnaId":$col,"celdas":[{"asistenciaId":$row,"valor":true,"version":1}]}""")
+      assert(rechazado.statusCode() == 409 && (Json.parse(rechazado.body()) \ "conflictos").get == Json.arr(Json.obj("asistenciaId" -> row, "motivo" -> "cambio")))
+      Seq("", s"/$id", s"/$id/valores-lote", s"/$id/personas", s"/$id/personas/$row", s"/$id/columnas", s"/$id/columnas/$col", s"/$id/personas/$row/valores/$col").foreach { path =>
         val res = request("OPTIONS", path)
         assert(res.statusCode() == 204)
         assert(res.headers().firstValue("Access-Control-Allow-Methods").get().contains("PUT"))
