@@ -1,6 +1,7 @@
 package cl.familiarenacer.sga.api.routes
 
 import cl.familiarenacer.sga.api.ApiSupport
+import cl.familiarenacer.sga.auth.Autenticacion
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.modelos.CampanasJson._
 import cl.familiarenacer.sga.modelos.AsistenciaJson.guardarFormat
@@ -36,7 +37,7 @@ class CampanasRoutes(repo: CampanaRepository)(implicit cc: castor.Context, log: 
   def valorOptions(id: Int, participanteId: Int, columnaId: Int) = corsOptions()
 
   @cask.get("/api/campanas")
-  def listar() = safely { respond(Json.toJson(repo.listar())) }
+  def listar() = safely { respond(Json.toJson(repo.listar().filter(c => Autenticacion.tieneRegistro(TipoAcceso.Campana, c.id)))) }
   @cask.post("/api/campanas")
   def crear(request: cask.Request) = safely { respond(Json.obj("id" -> repo.crear(Json.parse(request.text()).as[CrearCampana])), 201) }
   @cask.get("/api/campanas/:id")

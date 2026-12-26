@@ -1,6 +1,7 @@
 package cl.familiarenacer.sga.api.routes
 
 import cl.familiarenacer.sga.api.ApiSupport
+import cl.familiarenacer.sga.auth.Autenticacion
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.repositorios.EntidadRepository
 import play.api.libs.json._
@@ -42,7 +43,7 @@ class EntidadesRoutes(entidadRepo: EntidadRepository)(implicit cc: castor.Contex
   @cask.get("/api/entidades")
   def listarEntidades(tipo: Option[String] = None, q: Option[String] = None) = {
     try {
-      val resultado = entidadRepo.listarEntidadesUnificadas(tipo, q)
+      val resultado = entidadRepo.listarEntidadesUnificadas(tipo, q, soloIdentificacion = !Autenticacion.tieneSeccion(TipoAcceso.Entidades))
       respond(Json.toJson(resultado))
     } catch {
       case e: Exception =>

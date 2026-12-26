@@ -101,25 +101,37 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
   @cask.options("/api/personas/:id/foto")
   def personaFotoOptions(id: Int) = corsOptions()
 
+  /** Sin la sección: identificación, y el correo solo en la ficha propia, para reconocer al responsable de un formulario. */
+  private def identificacion(entidad: Entidad, persona: PersonaNatural): JsObject = {
+    def normalizado(correo: String) = correo.trim.toLowerCase
+    val propio = Autenticacion.actual.map(u => normalizado(u.email)).filter(_.nonEmpty)
+    val base = Json.obj("id" -> entidad.id, "tipoEntidad" -> entidad.tipoEntidad, "nombres" -> persona.nombres,
+      "apellidos" -> persona.apellidos, "rut" -> entidad.rut)
+    entidad.correo.filter(c => propio.contains(normalizado(c))).fold(base)(c => base ++ Json.obj("correo" -> c))
+  }
+
   @cask.get("/api/personas")
   def listarPersonas() = {
     try {
       val personasDB = entidadRepo.listarTodasLasPersonas()
-      val etiquetasMap = etiquetaRepo.todasLasEtiquetasAgrupadas() // OPTIMIZACION N+1
-      val resultado = personasDB.map { case (entidad, persona) =>
-        PersonaCompletaResponse(
-          id = entidad.id, rut = entidad.rut, tipoEntidad = entidad.tipoEntidad,
-          telefono = entidad.telefono, correo = entidad.correo,
-          direccion = entidad.direccion, comuna = entidad.comuna, region = entidad.region,
-          redSocial = entidad.redSocial, gestorId = entidad.gestorId,
-          anotaciones = entidad.anotaciones, sector = entidad.sector,
-          nombres = persona.nombres, apellidos = persona.apellidos,
-          genero = persona.genero, ocupacion = persona.ocupacion,
-          fechaNacimiento = persona.fechaNacimiento, fotoUrl = persona.fotoUrl,
-          etiquetas = etiquetasMap.getOrElse(entidad.id, Nil) // O(1) lookup en memoria
-        )
+      if (!Autenticacion.tieneSeccion(TipoAcceso.Entidades)) respond(Json.toJson(personasDB.map { case (e, p) => identificacion(e, p) }))
+      else {
+        val etiquetasMap = etiquetaRepo.todasLasEtiquetasAgrupadas() // OPTIMIZACION N+1
+        val resultado = personasDB.map { case (entidad, persona) =>
+          PersonaCompletaResponse(
+            id = entidad.id, rut = entidad.rut, tipoEntidad = entidad.tipoEntidad,
+            telefono = entidad.telefono, correo = entidad.correo,
+            direccion = entidad.direccion, comuna = entidad.comuna, region = entidad.region,
+            redSocial = entidad.redSocial, gestorId = entidad.gestorId,
+            anotaciones = entidad.anotaciones, sector = entidad.sector,
+            nombres = persona.nombres, apellidos = persona.apellidos,
+            genero = persona.genero, ocupacion = persona.ocupacion,
+            fechaNacimiento = persona.fechaNacimiento, fotoUrl = persona.fotoUrl,
+            etiquetas = etiquetasMap.getOrElse(entidad.id, Nil) // O(1) lookup en memoria
+          )
+        }
+        respond(Json.toJson(resultado))
       }
-      respond(Json.toJson(resultado))
     } catch {
       case e: Exception =>
         e.printStackTrace()

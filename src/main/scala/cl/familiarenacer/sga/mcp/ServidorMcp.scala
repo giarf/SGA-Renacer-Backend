@@ -139,10 +139,11 @@ object ServidorMcp {
   val instrucciones: String =
     """Servidor del SGA (sistema de gestión) de la Fundación Familia Renacer. Permite hacer lo mismo que la API, con los
       |permisos de quien inició sesión: los miembros hacen la operación diaria y los administradores, además, borran, anulan,
-      |editan ingresos y egresos, administran cuentas y usuarios.
+      |editan ingresos y egresos y administran usuarios. Los eventos, las campañas y las secciones Entidades, Familias, Catálogo y
+      |Cuentas son de administración, salvo que un administrador los comparta con el miembro.
       |
       |Cómo trabajar:
-      |1. quien_soy dice quién eres y tu rol. listar_operaciones muestra lo que se puede hacer (filtra por texto o área), con
+      |1. quien_soy dice quién eres, tu rol y lo que tienes compartido. listar_operaciones muestra lo que se puede hacer (filtra por texto o área), con
       |   el cuerpo de ejemplo de cada operación y si tu cuenta tiene permiso.
       |2. consultar_api lee (GET). Para listados grandes usa buscar, campos, limite y offset. Para encontrar personas o
       |   instituciones por nombre o RUT usa GET /api/entidades con q.

@@ -1,7 +1,7 @@
 package cl.familiarenacer.sga
 
 import cl.familiarenacer.sga.api.routes.McpRoutes
-import cl.familiarenacer.sga.auth.{Autenticacion, FiltroAutenticacion, Requisito}
+import cl.familiarenacer.sga.auth.{Autenticacion, FiltroAutenticacion, Requisito, UsuarioSesion}
 import cl.familiarenacer.sga.mcp._
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.repositorios.CampanaRepository
@@ -116,6 +116,26 @@ class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(apariciones.map(a => (a \ "campana").as[String] -> (a \ "rol").as[String]).toSet ==
       Set("Navidad 2026" -> "padrino", "Invierno" -> "beneficiario"))
     assert(llamar("buscar_en_campanas", Json.obj("texto" -> "a"))._1)
+  }
+
+  test("las cuatro herramientas respetan las campañas compartidas con quien llama") {
+    def como(accesos: AccesosUsuario, nombre: String, args: JsObject) = {
+      val u = UsuarioSesion("1", "ana", "Ana", "", Set("renacer-miembros"), accesos)
+      val r = servidor.llamar(nombre, args, ContextoMcp(None, Some(u))).get
+      ((r \ "isError").as[Boolean], (r \ "content" \ 0 \ "text").as[String])
+    }
+    val soloInvierno = AccesosUsuario(campanas = Set(2))
+    val lista = Json.parse(como(soloInvierno, "listar_campanas", Json.obj())._2)
+    assert((lista \ "campanas").as[List[JsObject]].map(c => (c \ "id").as[Int]) == List(2))
+    for (h <- Seq("ver_campana", "resumen_campana")) {
+      assert(!como(soloInvierno, h, Json.obj("id" -> 2))._1)
+      val (error, texto) = como(soloInvierno, h, Json.obj("id" -> 1))
+      assert(error && texto.startsWith("403"))
+    }
+    val busqueda = como(soloInvierno, "buscar_en_campanas", Json.obj("texto" -> "carolina"))._2
+    assert(busqueda.contains("Invierno") && !busqueda.contains("Navidad"))
+    assert((Json.parse(como(AccesosUsuario(), "listar_campanas", Json.obj())._2) \ "total").as[Int] == 0)
+    assert((Json.parse(como(AccesosUsuario(), "buscar_en_campanas", Json.obj("texto" -> "carolina"))._2) \ "personasEncontradas").as[Int] == 0)
   }
 
   test("un ahijado con dos padrinos aparece con ambos en ver, resumen y búsqueda") {

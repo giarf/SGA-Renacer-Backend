@@ -4,17 +4,33 @@ import cask.model.{Request, Response}
 import cask.router.Result
 import cl.familiarenacer.sga.api.ApiSupport
 import cl.familiarenacer.sga.mcp.ConfigMcp
+import cl.familiarenacer.sga.modelos.AccesosUsuario
 import play.api.libs.json.Json
+
+import java.net.URLDecoder
+import scala.util.control.NonFatal
 
 /**
  * Decorador global (SgaApiApp.mainDecorators): toda ruta exige un token válido de Authentik
- * salvo las públicas, y algunas exigen además el grupo de administración. Ver Autenticacion.requisito.
+ * salvo las públicas, y según la ruta ser administrador o tenerla compartida. Ver Autenticacion.requisito.
  */
-class FiltroAutenticacion extends cask.RawDecorator with ApiSupport {
+class FiltroAutenticacion(accesosDe: String => AccesosUsuario = _ => AccesosUsuario(),
+                          validar: Option[String] => Either[String, UsuarioSesion] = Autenticacion.validar(_)) extends cask.RawDecorator with ApiSupport {
+
+  /** Misma lectura de la ruta que hace cask al despachar: `/api//personas/` es `/api/personas`. */
+  private def rutaDespachada(uri: String): String =
+    uri.split('/').filter(_.nonEmpty).map(URLDecoder.decode(_, "UTF-8").replace("/", "%2F")).mkString("/", "/", "")
+
+  /** Se consulta en cada petición. Si falla, la persona queda sin nada compartido y se deniega lo que lo exija. */
+  private def conAccesos(u: UsuarioSesion): UsuarioSesion =
+    if (u.esAdmin || !u.esOperador) u
+    else try u.copy(accesos = accesosDe(u.sub)) catch {
+      case NonFatal(e) => println(s"[auth] no se pudieron leer los accesos compartidos: ${e.getMessage}"); u
+    }
 
   def wrapFunction(ctx: Request, delegate: Delegate): Result[Response.Raw] = {
     val metodo = ctx.exchange.getRequestMethod.toString
-    val ruta = ctx.exchange.getRequestPath
+    val ruta = rutaDespachada(ctx.exchange.getRequestURI)
     val requisito = Autenticacion.requisito(metodo, ruta)
 
     if (metodo.equalsIgnoreCase("OPTIONS")) {
@@ -27,7 +43,7 @@ class FiltroAutenticacion extends cask.RawDecorator with ApiSupport {
     } else {
       val header = Option(ctx.exchange.getRequestHeaders.getFirst("Authorization"))
       val resultado: Either[(Int, String), UsuarioSesion] =
-        Autenticacion.validar(header).left.map(401 -> _).flatMap { usuario =>
+        validar(header).map(conAccesos).left.map(401 -> _).flatMap { usuario =>
           Autenticacion.autorizar(usuario, requisito).map(403 -> _).toLeft(usuario)
         }
 

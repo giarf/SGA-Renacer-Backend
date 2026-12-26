@@ -68,6 +68,11 @@ captura en laka y envío por Pangolin.
 | DELETE | `/api/personas/:id/huellas/:huellaId` | Borra en Postgres, en memoria y las imágenes en laka |
 | POST | `/api/huellero/regenerar` | Recrea las plantillas desde las imágenes de laka (al cambiar de versión de SourceAFIS) |
 
+Permisos: cualquier miembro puede ver el estado del lector y consultar o registrar
+las huellas de una persona (lo usa el alta rápida). Identificar, borrar y regenerar
+exigen la sección Entidades; la asistencia por huella, tener compartido el evento.
+Un administrador puede todo.
+
 Registro: cada toma debe tener minucias suficientes y coincidir con la primera
 (mismo dedo); si no, se repite solo esa toma (hasta 2 reintentos en total). Si el
 primer toque ya pertenece a otra persona se responde `409 duplicada`. Si falla el

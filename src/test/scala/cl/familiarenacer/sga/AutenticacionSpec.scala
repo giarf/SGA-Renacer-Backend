@@ -1,6 +1,7 @@
 package cl.familiarenacer.sga
 
 import cl.familiarenacer.sga.auth.{Autenticacion, Requisito, UsuarioSesion}
+import cl.familiarenacer.sga.modelos.{AccesosUsuario, TipoAcceso}
 import cl.familiarenacer.sga.usuarios.{AuthentikAdmin, AuthentikError, AuthentikHttp}
 import com.nimbusds.jose.crypto.{MACSigner, RSASSASigner}
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
@@ -65,33 +66,70 @@ class AutenticacionSpec extends AnyFunSuite {
     assert(validar(hs.serialize()).isLeft)
   }
 
-  test("reglas por ruta: públicas, de administración y de operación diaria") {
+  private val miembro = UsuarioSesion("1", "ana", "Ana", "", Set("renacer-miembros"))
+  private def con(accesos: AccesosUsuario) = miembro.copy(accesos = accesos)
+  private def puede(u: UsuarioSesion, metodo: String, ruta: String) = Autenticacion.autorizar(u, Autenticacion.requisito(metodo, ruta)).isEmpty
+
+  test("reglas por ruta: públicas, de administración, de operación diaria y compartidas") {
     import Requisito._
+    val entidades = Seccion("entidades")
     assert(Autenticacion.requisito("OPTIONS", "/api/usuarios") == Publico)
     assert(Autenticacion.requisito("GET", "/api/personas/12/foto") == Publico)
-    assert(Autenticacion.requisito("GET", "/api/personas/12") == Operador)
+    assert(Autenticacion.requisito("GET", "/api/personas") == Operador)
+    assert(Autenticacion.requisito("GET", "/api/personas/12") == entidades)
     assert(Autenticacion.requisito("POST", "/api/ingresos/donacion-bienes") == Operador)
     assert(Autenticacion.requisito("POST", "/api/solicitudes") == Operador)
     assert(Autenticacion.requisito("POST", "/api/solicitudes/3/entregar") == Admin)
     assert(Autenticacion.requisito("POST", "/api/ingresos/3/anular") == Admin)
+    assert(Autenticacion.requisito("PUT", "/api/ingresos/3") == Admin)
     assert(Autenticacion.requisito("PUT", "/api/egresos/3") == Admin)
+    assert(Autenticacion.requisito("DELETE", "/api/egresos/3") == Admin)
     assert(Autenticacion.requisito("GET", "/api/usuarios") == Admin)
-    assert(Autenticacion.requisito("DELETE", "/api/personas/3") == Admin)
-    assert(Autenticacion.requisito("DELETE", "/api/personas/3/foto") == Operador)
-    assert(Autenticacion.requisito("DELETE", "/api/campanas/1/participantes/438/padrinos/523") == Operador)
-    assert(Autenticacion.requisito("DELETE", "/api/campanas/1/participantes/438") == Admin)
+    assert(Autenticacion.requisito("DELETE", "/api/personas/3") == entidades)
+    assert(Autenticacion.requisito("POST", "/api/personas/3/foto") == entidades)
+    assert(Autenticacion.requisito("DELETE", "/api/personas/3/foto") == entidades)
+    assert(Autenticacion.requisito("POST", "/api/personas/3/huellas") == Operador)
+    assert(Autenticacion.requisito("DELETE", "/api/personas/3/huellas/1") == entidades)
+    assert(Autenticacion.requisito("DELETE", "/api/campanas/1/participantes/438/padrinos/523") == Registro("campana", 1))
+    assert(Autenticacion.requisito("DELETE", "/api/campanas/1/participantes/438") == Registro("campana", 1))
+    assert(Autenticacion.requisito("DELETE", "/api/asistencia/eventos/7") == Registro("evento_asistencia", 7))
+    assert(Autenticacion.requisito("POST", "/api/campanas") == Admin)
+    assert(Autenticacion.requisito("POST", "/api/asistencia/eventos") == Admin)
     assert(Autenticacion.requisito("GET", "/api/cuentas") == Operador)
-    assert(Autenticacion.requisito("POST", "/api/cuentas") == Admin)
-    assert(Autenticacion.requisito("POST", "/api/personas") == Admin)
+    assert(Autenticacion.requisito("GET", "/api/cuentas/1") == Seccion("cuentas"))
+    assert(Autenticacion.requisito("POST", "/api/cuentas") == Seccion("cuentas"))
+    assert(Autenticacion.requisito("PUT", "/api/catalogo/1") == Seccion("catalogo"))
+    assert(Autenticacion.requisito("POST", "/api/catalogo") == Operador)
+    assert(Autenticacion.requisito("POST", "/api/personas") == entidades)
     assert(Autenticacion.requisito("POST", "/api/personas/rapida") == Operador)
+    assert(Autenticacion.requisito("GET", "/api/accesos/mios") == Operador)
+    for ((m, r) <- Seq("GET" -> "/api/accesos", "GET" -> "/api/accesos/usuarios", "POST" -> "/api/accesos", "DELETE" -> "/api/accesos/1", "GET" -> "/api/algo-nuevo"))
+      assert(Autenticacion.requisito(m, r) == Admin, s"$m $r")
   }
 
   test("un miembro no pasa rutas de admin y alguien sin grupos del SGA no pasa ninguna") {
-    val miembro = UsuarioSesion("1", "ana", "Ana", "", Set("renacer-miembros"))
-    val externo = UsuarioSesion("2", "luis", "Luis", "", Set("familia"))
+    val externo = UsuarioSesion("2", "luis", "Luis", "", Set("familia"), AccesosUsuario(Set("entidades"), Set(1), Set(1)))
     assert(Autenticacion.autorizar(miembro, Requisito.Operador).isEmpty)
     assert(Autenticacion.autorizar(miembro, Requisito.Admin).isDefined)
-    assert(Autenticacion.autorizar(externo, Requisito.Operador).isDefined)
+    for (r <- Seq(Requisito.Operador, Requisito.Admin, Requisito.Seccion("entidades"), Requisito.Registro("campana", 1), Requisito.GrupoPersona(Set("entidades"))))
+      assert(Autenticacion.autorizar(externo, r).isDefined, r)
+  }
+
+  test("lo compartido abre solo ese evento, campaña o sección, y nunca permite compartir") {
+    val evento = con(AccesosUsuario(eventos = Set(1)))
+    assert(puede(evento, "GET", "/api/asistencia/eventos/1") && puede(evento, "DELETE", "/api/asistencia/eventos/1"))
+    assert(puede(evento, "POST", "/api/asistencia/eventos/1/huella") && puede(evento, "GET", "/api/personas/3/familias"))
+    for ((m, r) <- Seq("GET" -> "/api/asistencia/eventos/2", "GET" -> "/api/campanas/1", "POST" -> "/api/asistencia/eventos", "GET" -> "/api/personas/3",
+      "PUT" -> "/api/personas/3/apoderados/4", "DELETE" -> "/api/personas/3/apoderados/4", "GET" -> "/api/familias"))
+      assert(!puede(evento, m, r), s"$m $r")
+    assert(!puede(miembro, "GET", "/api/personas/3/apoderados") && !puede(miembro, "GET", "/api/personas/3/familias"))
+    val familias = con(AccesosUsuario(Set("familias")))
+    assert(puede(familias, "DELETE", "/api/familias/1") && puede(familias, "GET", "/api/personas/3/familias") && !puede(familias, "GET", "/api/personas/3/apoderados"))
+    val todo = con(AccesosUsuario(TipoAcceso.secciones, Set(1), Set(1)))
+    for ((m, r) <- Seq("POST" -> "/api/personas", "PUT" -> "/api/catalogo/1", "DELETE" -> "/api/cuentas/1", "DELETE" -> "/api/etiquetas/1", "GET" -> "/api/beneficiarios"))
+      assert(puede(todo, m, r), s"$m $r")
+    for ((m, r) <- Seq("POST" -> "/api/accesos", "DELETE" -> "/api/accesos/1", "GET" -> "/api/usuarios", "POST" -> "/api/campanas", "PUT" -> "/api/ingresos/1"))
+      assert(!puede(todo, m, r), s"$m $r")
   }
 
   // ===== Alcance de la administración de usuarios =====

@@ -7,7 +7,8 @@ un asistente (Claude, ChatGPT, Cursor, OpenCode…) y desde el **Dashboard AI** 
 
 Las herramientas del MCP no tienen lógica de negocio propia: **llaman a la API por HTTP local reenviando el token del
 usuario** (`mcp/ClienteApi.scala`). Cada llamada pasa por el mismo filtro de autenticación, los mismos permisos
-(miembro o administrador, ver `Autenticacion.requisito`) y las mismas validaciones que la web.
+(miembro, administrador o acceso compartido, ver `Autenticacion.requisito`) y las mismas validaciones que la web.
+Los atajos de campañas leen el repositorio directamente y revisan ellos mismos qué campañas puede ver quien llama.
 
 El catálogo de operaciones (`mcp/OperacionesApi.scala`) se arma solo con los endpoints registrados en cask. **Un endpoint
 nuevo aparece automáticamente** en el MCP y en el Dashboard AI con su permiso correcto; opcionalmente se le agrega una
@@ -62,7 +63,7 @@ Si un cliente sí permite escribir client_id, también funciona con `sga-renacer
 
 | Herramienta | Qué hace |
 |-------------|----------|
-| `quien_soy` | Usuario que inició sesión y su rol (miembro o administrador) |
+| `quien_soy` | Usuario que inició sesión, su rol (miembro o administrador) y lo que tiene compartido |
 | `listar_operaciones` | Operaciones de la API (`texto?`, `area?`, `metodo?`, `solo_permitidas?`, `detalle?`): método, ruta, descripción, permiso, si tu cuenta puede usarla y un cuerpo de ejemplo |
 | `consultar_api` | `GET` a una ruta (`ruta`, `query?`). Los listados se filtran y paginan en el servidor: `buscar` (texto en cualquier campo, sin acentos), `campos`, `limite` (50, máx. 500), `offset` |
 | `modificar_api` | `POST`, `PUT`, `PATCH` o `DELETE` (`metodo`, `ruta`, `cuerpo?`, `query?`, `fusionar?`, `archivo?`) |

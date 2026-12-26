@@ -16,6 +16,10 @@ Parentescos: Madre, Padre, Abuela, Abuelo, Tutor/a, Otro. Al elegir un principal
 se desmarca el anterior dentro de la misma transacción. El DELETE elimina solo
 la relación. Las claves foráneas impiden borrar personas con vínculos activos.
 
+Editar o quitar vínculos exige ser administrador o tener compartida la sección
+Entidades. Leerlos se permite además a quien tenga un evento o campaña
+compartidos, sin teléfono ni el texto de las observaciones.
+
 En editar persona, el panel permite gestionar ambas direcciones. Sus botones
 guardan independientemente del formulario principal.
 

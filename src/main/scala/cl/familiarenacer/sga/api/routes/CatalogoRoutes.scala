@@ -1,6 +1,7 @@
 package cl.familiarenacer.sga.api.routes
 
 import cl.familiarenacer.sga.api.ApiSupport
+import cl.familiarenacer.sga.auth.Autenticacion
 import cl.familiarenacer.sga.catalogo.{OpenFoodFactsHttp, ProductoExterno}
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.repositorios.InventarioRepository
@@ -35,6 +36,11 @@ class CatalogoRoutes(
   case class UtilitariosResponse(categorias: List[String], unidades: List[String])
   implicit val utilitariosResponseFormat: OFormat[UtilitariosResponse] = Json.format[UtilitariosResponse]
 
+  /** Sin la sección, solo lo que usan los formularios de operación diaria. */
+  private def visible(item: ItemCatalogo): ItemCatalogo =
+    if (Autenticacion.tieneSeccion(TipoAcceso.Catalogo)) item
+    else item.copy(valorTotalStock = None, origenDatos = None, precioReferenciaFecha = None)
+
   // ===== ENDPOINTS =====
 
   @cask.options("/api/catalogo")
@@ -47,7 +53,7 @@ class CatalogoRoutes(
   def listarCatalogo() = {
     try {
       val items = inventarioRepo.listarTodosItems()
-      respond(Json.toJson(items))
+      respond(Json.toJson(items.map(visible)))
     } catch {
       case e: Exception =>
         e.printStackTrace()
@@ -129,7 +135,7 @@ class CatalogoRoutes(
         try {
           inventarioRepo.buscarPorCodigo(c) match {
             case Some(item) =>
-              respond(Json.obj("fuente" -> "catalogo", "item" -> Json.toJson(item), "sugerencia" -> JsNull))
+              respond(Json.obj("fuente" -> "catalogo", "item" -> Json.toJson(visible(item)), "sugerencia" -> JsNull))
             case None =>
               productoExterno.buscar(c) match {
                 case Some(sugerencia) =>
@@ -172,7 +178,7 @@ class CatalogoRoutes(
   def buscarItems(q: String) = {
     try {
       val resultados = inventarioRepo.buscarItems(q)
-      respond(Json.toJson(resultados))
+      respond(Json.toJson(resultados.map(visible)))
     } catch {
       case e: Exception =>
         respond(Json.obj("error" -> e.getMessage), 500)

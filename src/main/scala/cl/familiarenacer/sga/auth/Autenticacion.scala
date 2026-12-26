@@ -1,5 +1,6 @@
 package cl.familiarenacer.sga.auth
 
+import cl.familiarenacer.sga.modelos.{AccesosUsuario, TipoAcceso}
 import com.nimbusds.jose.JWSAlgorithm
 import com.nimbusds.jose.jwk.source.{JWKSource, JWKSourceBuilder}
 import com.nimbusds.jose.proc.{JWSVerificationKeySelector, SecurityContext}
@@ -10,20 +11,30 @@ import java.net.URL
 import scala.jdk.CollectionConverters._
 import scala.util.Try
 
-/** Persona que hace la llamada, sacada del token de Authentik ya verificado. */
-case class UsuarioSesion(sub: String, username: String, nombre: String, email: String, grupos: Set[String]) {
+/** Persona que hace la llamada, sacada del token de Authentik ya verificado, con lo que tiene compartido en esta petición. */
+case class UsuarioSesion(sub: String, username: String, nombre: String, email: String, grupos: Set[String],
+                         accesos: AccesosUsuario = AccesosUsuario()) {
   def esAdmin: Boolean = grupos.exists(Autenticacion.gruposAdmin.contains)
   def esOperador: Boolean = esAdmin || grupos.exists(Autenticacion.gruposOperacion.contains)
+  def tieneSeccion(seccion: String): Boolean = esAdmin || (esOperador && accesos.secciones(seccion))
+  def tieneRegistro(tipo: String, id: Int): Boolean = esAdmin || (esOperador && accesos.registros(tipo)(id))
+  def tieneAlgunRegistro: Boolean = esAdmin || (esOperador && (accesos.eventos.nonEmpty || accesos.campanas.nonEmpty))
   /** Texto para auditoría: "Nombre <correo>". */
   def etiqueta: String = if (email.nonEmpty) s"$nombre <$email>" else nombre
 }
 
-/** Qué exige una ruta: nada (pública), sesión de operación diaria o sesión de administrador. */
+/** Qué exige una ruta. Un administrador cumple cualquiera; un miembro, según lo que tenga compartido. */
 sealed trait Requisito
 object Requisito {
   case object Publico extends Requisito
   case object Operador extends Requisito
   case object Admin extends Requisito
+  /** Una sección completa (entidades, familias, catalogo, cuentas). */
+  case class Seccion(seccion: String) extends Requisito
+  /** Un evento o una campaña en particular. */
+  case class Registro(tipo: String, id: Int) extends Requisito
+  /** Vínculos de una persona: cualquier evento o campaña compartido, o una de las secciones. */
+  case class GrupoPersona(secciones: Set[String]) extends Requisito
 }
 
 /**
@@ -100,48 +111,80 @@ object Autenticacion {
     "GET" -> "^/mcp$".r
   )
 
-  private val soloAdmin: Seq[(Set[String], scala.util.matching.Regex)] = Seq(
-    Set("GET", "POST", "PUT", "PATCH", "DELETE") -> "^/api/usuarios(/.*)?$".r,
-    Set("PUT") -> "^/api/ingresos/\\d+$".r,
-    Set("POST") -> "^/api/ingresos/\\d+/anular$".r,
-    Set("PUT", "DELETE") -> "^/api/egresos/\\d+$".r,
-    Set("POST") -> "^/api/egresos/\\d+/anular$".r,
-    Set("POST") -> "^/api/solicitudes/\\d+/entregar$".r,
-    Set("POST", "PUT", "PATCH", "DELETE") -> "^/api/cuentas(/.*)?$".r,
-    Set("PUT") -> "^/api/catalogo/\\d+$".r,
-    // Ficha completa de una persona. Los miembros solo usan POST /api/personas/rapida.
-    Set("POST") -> "^/api/personas$".r,
-    // Borrar cualquier cosa es de administración.
-    Set("DELETE") -> "^/api/.*$".r
+  private val lectura = Set("GET")
+  private val todos = Set("GET", "POST", "PUT", "PATCH", "DELETE")
+  private val operacion = Set("GET", "POST", "PUT")
+
+  /** Vale la primera regla que calza. Una ruta de /api que no esté aquí es solo de administración. */
+  private val reglas: Seq[(Set[String], scala.util.matching.Regex, Requisito)] = Seq(
+    (lectura, "^/api/accesos/mios$".r, Requisito.Operador),
+
+    // Operación diaria. Sin la sección, los listados devuelven solo los datos mínimos (ver cada handler).
+    (lectura, "^/api/(entidades|personas|cuentas|asistencia/eventos|campanas)$".r, Requisito.Operador),
+    (Set("POST"), "^/api/personas/rapida$".r, Requisito.Operador),
+    (Set("GET", "POST"), "^/api/personas/[^/]+/huellas$".r, Requisito.Operador),
+    (lectura, "^/api/huellero/estado$".r, Requisito.Operador),
+    (lectura, "^/api/ubicaciones/.*$".r, Requisito.Operador),
+    (Set("GET", "POST"), "^/api/catalogo$".r, Requisito.Operador),
+    (lectura, "^/api/catalogo/.*$".r, Requisito.Operador),
+    (Set("PUT"), "^/api/ingresos/[^/]+$".r, Requisito.Admin),
+    (Set("PUT"), "^/api/egresos/[^/]+$".r, Requisito.Admin),
+    (Set("POST"), "^/api/(ingresos|egresos)/[^/]+/anular$".r, Requisito.Admin),
+    (Set("POST"), "^/api/solicitudes/[^/]+/entregar$".r, Requisito.Admin),
+    (operacion, "^/api/(ingresos|egresos|solicitudes|tareas)(/.*)?$".r, Requisito.Operador),
+
+    // Lo que necesitan las pantallas de un evento o campaña para agregar a una persona con su grupo.
+    (lectura, "^/api/personas/[^/]+/(apoderados|personas-a-cargo)$".r, Requisito.GrupoPersona(Set(TipoAcceso.Entidades))),
+    (lectura, "^/api/personas/[^/]+/familias$".r, Requisito.GrupoPersona(Set(TipoAcceso.Entidades, TipoAcceso.Familias))),
+
+    // Secciones completas.
+    (todos, "^/api/(entidades|personas|instituciones|etiquetas|beneficiarios|colaboradores|trabajadores|directivos|huellero)(/.*)?$".r,
+      Requisito.Seccion(TipoAcceso.Entidades)),
+    (todos, "^/api/familias(/.*)?$".r, Requisito.Seccion(TipoAcceso.Familias)),
+    (todos, "^/api/catalogo(/.*)?$".r, Requisito.Seccion(TipoAcceso.Catalogo)),
+    (todos, "^/api/cuentas(/.*)?$".r, Requisito.Seccion(TipoAcceso.Cuentas))
   )
 
-  // Excepciones al borrado solo de administración: quien puede subir una foto también puede quitarla.
-  // Quitar un padrino equivale a PUT .../padrino con null, que los miembros ya pueden hacer.
-  private val borradoDeMiembros: Seq[scala.util.matching.Regex] = Seq(
-    "^/api/personas/\\d+/foto$".r,
-    "^/api/campanas/\\d+/participantes/\\d+/padrinos/\\d+$".r
-  )
+  private val evento = "^/api/asistencia/eventos/([^/]+)(?:/.*)?$".r
+  private val campana = "^/api/campanas/([^/]+)(?:/.*)?$".r
 
   def requisito(metodo: String, ruta: String): Requisito = {
     val m = metodo.toUpperCase
+    def registro(tipo: String, id: String) = id.toIntOption.fold[Requisito](Requisito.Admin)(Requisito.Registro(tipo, _))
     if (m == "OPTIONS") Requisito.Publico
     else if (publicas.exists { case (pm, r) => pm == m && r.matches(ruta) }) Requisito.Publico
-    else if (m == "DELETE" && borradoDeMiembros.exists(_.matches(ruta))) Requisito.Operador
-    else if (soloAdmin.exists { case (ms, r) => ms.contains(m) && r.matches(ruta) }) Requisito.Admin
-    else Requisito.Operador
+    else if (!ruta.startsWith("/api/")) Requisito.Operador
+    else ruta match {
+      case evento(id) => registro(TipoAcceso.Evento, id)
+      case campana(id) => registro(TipoAcceso.Campana, id)
+      case _ => reglas.collectFirst { case (ms, r, req) if ms(m) && r.matches(ruta) => req }.getOrElse(Requisito.Admin)
+    }
   }
 
   /** Permiso para un usuario ya autenticado: None si puede pasar, o el mensaje de rechazo. */
-  def autorizar(usuario: UsuarioSesion, req: Requisito): Option[String] = req match {
-    case Requisito.Publico => None
-    case Requisito.Operador => if (usuario.esOperador) None else Some("Tu cuenta no tiene acceso al SGA")
-    case Requisito.Admin => if (usuario.esAdmin) None else Some("Solo un administrador puede hacer esto")
+  def autorizar(usuario: UsuarioSesion, req: Requisito): Option[String] = {
+    def exigir(puede: Boolean, motivo: String) = if (puede) None else Some(motivo)
+    req match {
+      case Requisito.Publico => None
+      case Requisito.Admin => exigir(usuario.esAdmin, "Solo un administrador puede hacer esto")
+      case _ if !usuario.esOperador => Some("Tu cuenta no tiene acceso al SGA")
+      case Requisito.Operador => None
+      case Requisito.Seccion(s) => exigir(usuario.tieneSeccion(s), s"No tienes acceso a esta sección ($s). Pide a un administrador que la comparta contigo.")
+      case Requisito.Registro(tipo, id) => exigir(usuario.tieneRegistro(tipo, id),
+        if (tipo == TipoAcceso.Evento) "No tienes acceso a este evento. Pide a un administrador que lo comparta contigo."
+        else "No tienes acceso a esta campaña. Pide a un administrador que la comparta contigo.")
+      case Requisito.GrupoPersona(secciones) => exigir(usuario.tieneAlgunRegistro || secciones.exists(usuario.tieneSeccion),
+        "Necesitas un evento, una campaña o la sección compartida para ver esto")
+    }
   }
 
   // ===== Usuario de la petición en curso =====
 
   private val actualTL = new ThreadLocal[Option[UsuarioSesion]] { override def initialValue() = None }
   def actual: Option[UsuarioSesion] = actualTL.get()
+  /** Sin usuario identificado (AUTH_MODE log u off) no se filtra nada. */
+  def tieneSeccion(seccion: String): Boolean = actual.forall(_.tieneSeccion(seccion))
+  def tieneRegistro(tipo: String, id: Int): Boolean = actual.forall(_.tieneRegistro(tipo, id))
   private[auth] def conUsuario[T](usuario: Option[UsuarioSesion])(f: => T): T = {
     actualTL.set(usuario)
     try f finally actualTL.remove()

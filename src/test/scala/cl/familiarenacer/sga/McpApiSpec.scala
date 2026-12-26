@@ -1,7 +1,8 @@
 package cl.familiarenacer.sga
 
-import cl.familiarenacer.sga.auth.UsuarioSesion
+import cl.familiarenacer.sga.auth.{Requisito, UsuarioSesion}
 import cl.familiarenacer.sga.mcp._
+import cl.familiarenacer.sga.modelos.AccesosUsuario
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 import play.api.libs.json._
@@ -58,6 +59,7 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
   private var servidor: ServidorMcp = _
 
   private val miembro = UsuarioSesion("1", "ana", "Ana Miembro", "ana@x.cl", Set("renacer-miembros"))
+  private val conEntidades = miembro.copy(accesos = AccesosUsuario(Set("entidades")))
   private val admin = UsuarioSesion("2", "root", "Admin", "admin@x.cl", Set("renacer-admin"))
   private def ctx(u: UsuarioSesion) = ContextoMcp(Some("Bearer token-de-" + u.username), Some(u))
 
@@ -83,15 +85,21 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
     val ops = OperacionesApi.desde(Seq(rutas))
     assert(!ops.exists(_.ruta.startsWith("/api/huellero")))
     val porClave = ops.map(o => s"${o.metodo} ${o.ruta}" -> o).toMap
-    assert(porClave("DELETE /api/personas/:id").requisito == cl.familiarenacer.sga.auth.Requisito.Admin)
-    assert(porClave("POST /api/campanas").requisito == cl.familiarenacer.sga.auth.Requisito.Operador)
+    assert(porClave("DELETE /api/personas/:id").requisito == Requisito.Seccion("entidades"))
+    assert(porClave("POST /api/campanas").requisito == Requisito.Admin)
     assert(porClave("POST /api/campanas").ejemplo.isDefined)
-    val lista = ok("listar_operaciones", Json.obj("texto" -> "persona", "solo_permitidas" -> true), miembro)
-    val metodos = (lista \ "operaciones").as[List[JsObject]].map(o => (o \ "metodo").as[String] + " " + (o \ "ruta").as[String])
-    assert(metodos.contains("PUT /api/personas/:id") && !metodos.contains("DELETE /api/personas/:id"))
+    def permitidas(u: UsuarioSesion) = (ok("listar_operaciones", Json.obj("solo_permitidas" -> true), u) \ "operaciones").as[List[JsObject]]
+      .map(o => (o \ "metodo").as[String] + " " + (o \ "ruta").as[String]).toSet
+    assert(permitidas(miembro) == Set("GET /api/entidades"))
+    assert(permitidas(conEntidades) == Set("GET /api/entidades", "GET /api/personas/:id", "PUT /api/personas/:id", "DELETE /api/personas/:id", "POST /api/personas/:id/foto"))
+    val campana = OperacionApi("GET", "/api/campanas/:id", Requisito.Registro("campana", 1), "", None)
+    assert(!campana.permitida(Some(miembro)) && campana.permitida(Some(miembro.copy(accesos = AccesosUsuario(campanas = Set(8))))))
   }
 
-  test("quien_soy informa el rol") {
+  test("quien_soy informa el rol y lo compartido") {
+    val invitado = miembro.copy(accesos = AccesosUsuario(Set("familias"), Set(4), Set(8)))
+    assert((ok("quien_soy", Json.obj(), invitado) \ "compartido").as[JsObject] ==
+      Json.obj("secciones" -> Json.arr("familias"), "eventos" -> Json.arr(4), "campanas" -> Json.arr(8)))
     assert((ok("quien_soy", Json.obj(), miembro) \ "rol").as[String] == "miembro")
     assert((ok("quien_soy", Json.obj(), admin) \ "rol").as[String] == "administrador")
   }
@@ -114,7 +122,7 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(llamar("modificar_api", Json.obj("metodo" -> "PATCH", "ruta" -> "/api/personas/7"))._2.contains("admite"))
   }
 
-  test("un miembro no puede borrar; un administrador sí, y el token del usuario llega a la API") {
+  test("un miembro sin la sección no puede borrar; un administrador sí, y el token del usuario llega a la API") {
     rutas.recibidos.clear()
     val (error, texto) = llamar("modificar_api", Json.obj("metodo" -> "DELETE", "ruta" -> "/api/personas/7"), miembro)
     assert(error && texto.startsWith("403"))
@@ -124,7 +132,7 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
   }
 
   test("PUT fusiona con el registro actual: basta enviar lo que cambia") {
-    val r = ok("modificar_api", Json.obj("metodo" -> "PUT", "ruta" -> "/api/personas/7", "cuerpo" -> Json.obj("telefono" -> "+56922222222")), miembro)
+    val r = ok("modificar_api", Json.obj("metodo" -> "PUT", "ruta" -> "/api/personas/7", "cuerpo" -> Json.obj("telefono" -> "+56922222222")), conEntidades)
     assert((r \ "fusionado").as[Boolean])
     assert(rutas.ultimoCuerpo == Json.obj("id" -> 7, "nombres" -> "Ana", "apellidos" -> "Pérez", "telefono" -> "+56922222222", "comuna" -> "Puente Alto"))
     ok("modificar_api", Json.obj("metodo" -> "PUT", "ruta" -> "/api/personas/7", "cuerpo" -> Json.obj("nombres" -> "Solo"), "fusionar" -> false))
@@ -140,7 +148,7 @@ class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
   test("sube archivos como multipart con el campo según la ruta") {
     val png = Array[Byte](-119, 80, 78, 71, 13, 10, 26, 10)
     val r = ok("modificar_api", Json.obj("metodo" -> "POST", "ruta" -> "/api/personas/7/foto",
-      "archivo" -> Json.obj("nombre" -> "ana.png", "base64" -> ("data:image/png;base64," + Base64.getEncoder.encodeToString(png)))), miembro)
+      "archivo" -> Json.obj("nombre" -> "ana.png", "base64" -> ("data:image/png;base64," + Base64.getEncoder.encodeToString(png)))), conEntidades)
     assert((r \ "respuesta" \ "fotoUrl").as[String] == "/api/personas/7/foto")
     assert(rutas.recibidos.last._3.startsWith("multipart/form-data; boundary="))
     assert(rutas.ultimoMultipart.contains("name=\"foto\"; filename=\"ana.png\"") && rutas.ultimoMultipart.contains("Content-Type: image/png"))

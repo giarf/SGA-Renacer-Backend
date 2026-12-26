@@ -19,13 +19,13 @@ class HerramientasCampanas(repo: CampanaRepository) {
 
   val herramientas: List[Herramienta] = List(
     Herramienta("listar_campanas", "Listar campañas",
-      "Lista las campañas del SGA (más recientes primero) con id, nombre, fecha, estado, descripción, total de participantes " +
+      "Lista las campañas del SGA que tu cuenta puede ver (más recientes primero) con id, nombre, fecha, estado, descripción, total de participantes " +
         "y cuántos siguen sin padrino. Úsala primero para obtener el id de una campaña. Filtros opcionales: estado y texto en nombre o descripción.",
       Json.obj("type" -> "object", "properties" -> Json.obj(
         "estado" -> Json.obj("type" -> "string", "enum" -> Json.arr("borrador", "activa", "cerrada"), "description" -> "Solo campañas en este estado."),
         "texto" -> Json.obj("type" -> "string", "description" -> "Texto a buscar en el nombre o la descripción (sin distinguir mayúsculas ni acentos).")
       ), "additionalProperties" -> false),
-      (a, _) => listarCampanas(a)),
+      (a, ctx) => listarCampanas(a, ctx)),
     Herramienta("ver_campana", "Ver campaña",
       "Muestra una campaña: sus columnas (nombre, tipo y, si es de ficha, qué dato muestra) y sus participantes con beneficiario, " +
         "padrino principal, todos sus padrinos (un ahijado puede tener dos o más), gestor del padrino y el valor de cada columna indexado por el NOMBRE de la columna. Devuelve una página " +
@@ -40,38 +40,47 @@ class HerramientasCampanas(repo: CampanaRepository) {
         "limite" -> Json.obj("type" -> "integer", "minimum" -> 1, "maximum" -> limiteMaximo, "description" -> s"Máximo de participantes a devolver (por defecto $limitePorDefecto)."),
         "offset" -> Json.obj("type" -> "integer", "minimum" -> 0, "description" -> "Participantes a saltar, para paginar.")
       ), "required" -> Json.arr("id"), "additionalProperties" -> false),
-      (a, _) => verCampana(a)),
+      (a, ctx) => verCampana(a, ctx)),
     Herramienta("resumen_campana", "Resumen de campaña",
       "Resume el avance de una campaña: total de participantes, con y sin padrino, padrinos con más ahijados, ahijados por gestor " +
         "y, por cada columna, cuántas celdas están llenas, marcadas o vacías (en columnas de mensaje: enviados y pendientes).",
       Json.obj("type" -> "object", "properties" -> Json.obj(
         "id" -> Json.obj("type" -> "integer", "description" -> "Id de la campaña (ver listar_campanas).")
       ), "required" -> Json.arr("id"), "additionalProperties" -> false),
-      (a, _) => resumenCampana(a)),
+      (a, ctx) => resumenCampana(a, ctx)),
     Herramienta("buscar_en_campanas", "Buscar persona en campañas",
-      "Busca a una persona por nombre en todas las campañas y dice en cuáles aparece y con qué rol (beneficiario o padrino), " +
+      "Busca a una persona por nombre en todas las campañas que tu cuenta puede ver y dice en cuáles aparece y con qué rol (beneficiario o padrino), " +
         "junto con su contraparte (el padrino que tiene o los ahijados que apadrina).",
       Json.obj("type" -> "object", "properties" -> Json.obj(
         "texto" -> Json.obj("type" -> "string", "minLength" -> 2, "description" -> "Nombre o parte del nombre (sin distinguir mayúsculas ni acentos).")
       ), "required" -> Json.arr("texto"), "additionalProperties" -> false),
-      (a, _) => buscarEnCampanas(a))
+      (a, ctx) => buscarEnCampanas(a, ctx))
   )
+
+  // El repositorio no pasa por la API, así que el permiso de quien llama se revisa aquí.
+  private def permitida(ctx: ContextoMcp, id: Int): Boolean = ctx.usuario.forall(_.tieneRegistro(TipoAcceso.Campana, id))
+  private def visibles(ctx: ContextoMcp): List[Campana] = repo.listar().filter(c => permitida(ctx, c.id))
+  private def detalle(args: JsObject, ctx: ContextoMcp): DetalleCampana = {
+    val id = entero(args, "id").getOrElse(throw ErrorHerramienta("Indica el id de la campaña."))
+    if (!permitida(ctx, id)) throw ErrorHerramienta("403: no tienes acceso a esta campaña. Pide a un administrador que la comparta contigo.")
+    repo.detalle(id)
+  }
 
   // ===== listar_campanas =====
 
-  private def listarCampanas(args: JsObject): JsValue = {
+  private def listarCampanas(args: JsObject, ctx: ContextoMcp): JsValue = {
     val estado = texto(args, "estado")
     if (estado.exists(e => !Set("borrador", "activa", "cerrada").contains(e))) throw ErrorHerramienta("El estado debe ser borrador, activa o cerrada.")
     val filtro = texto(args, "texto").map(normalizar).filter(_.nonEmpty)
-    val campanas = repo.listar().filter(c => estado.forall(_ == c.estado))
+    val campanas = visibles(ctx).filter(c => estado.forall(_ == c.estado))
       .filter(c => filtro.forall(f => normalizar(c.nombre).contains(f) || normalizar(c.descripcion).contains(f)))
     Json.obj("total" -> campanas.size, "campanas" -> campanas.map(campanaJson))
   }
 
   // ===== ver_campana =====
 
-  private def verCampana(args: JsObject): JsValue = {
-    val d = repo.detalle(entero(args, "id").getOrElse(throw ErrorHerramienta("Indica el id de la campaña.")))
+  private def verCampana(args: JsObject, ctx: ContextoMcp): JsValue = {
+    val d = detalle(args, ctx)
     val buscar = texto(args, "buscar").map(normalizar).filter(_.nonEmpty)
     val sinPadrino = booleano(args, "sin_padrino")
     val limite = entero(args, "limite").getOrElse(limitePorDefecto)
@@ -117,8 +126,8 @@ class HerramientasCampanas(repo: CampanaRepository) {
 
   // ===== resumen_campana =====
 
-  private def resumenCampana(args: JsObject): JsValue = {
-    val d = repo.detalle(entero(args, "id").getOrElse(throw ErrorHerramienta("Indica el id de la campaña.")))
+  private def resumenCampana(args: JsObject, ctx: ContextoMcp): JsValue = {
+    val d = detalle(args, ctx)
     val total = d.participantes.size
     val conPadrino = d.participantes.filter(_.padrino.nonEmpty)
     // Cada padrino cuenta a sus ahijados, sea principal o adicional.
@@ -161,12 +170,12 @@ class HerramientasCampanas(repo: CampanaRepository) {
 
   // ===== buscar_en_campanas =====
 
-  private def buscarEnCampanas(args: JsObject): JsValue = {
+  private def buscarEnCampanas(args: JsObject, ctx: ContextoMcp): JsValue = {
     val buscado = texto(args, "texto").getOrElse("")
     val filtro = normalizar(buscado)
     if (filtro.length < 2) throw ErrorHerramienta("Escribe al menos 2 letras del nombre.")
     case class Aparicion(persona: ContactoCampana, datos: JsObject)
-    val apariciones = repo.listar().flatMap { c =>
+    val apariciones = visibles(ctx).flatMap { c =>
       val d = repo.detalle(c.id)
       val info = Json.obj("campanaId" -> c.id, "campana" -> c.nombre, "fecha" -> c.fecha.toString, "estado" -> c.estado)
       val comoBeneficiario = d.participantes.filter(p => normalizar(p.beneficiario.nombreCompleto).contains(filtro)).map { p =>

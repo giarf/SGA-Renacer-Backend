@@ -1,6 +1,7 @@
 package cl.familiarenacer.sga.api.routes
 
 import cl.familiarenacer.sga.api.ApiSupport
+import cl.familiarenacer.sga.auth.Autenticacion
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.repositorios.CuentaFinancieraRepository
 import play.api.libs.json._
@@ -24,7 +25,8 @@ class CuentasRoutes(cuentaRepo: CuentaFinancieraRepository)(implicit cc: castor.
   def listarCuentas() = {
     try {
       val cuentas = cuentaRepo.listarCuentas()
-      respond(Json.toJson(cuentas))
+      if (Autenticacion.tieneSeccion(TipoAcceso.Cuentas)) respond(Json.toJson(cuentas))
+      else respond(Json.toJson(cuentas.map(c => Json.obj("id" -> c.id, "nombre" -> c.nombre, "saldoActual" -> JsNull))))
     } catch {
       case e: Exception =>
         e.printStackTrace()

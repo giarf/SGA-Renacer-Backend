@@ -15,7 +15,8 @@ class CorsRoutesSpec extends AnyFunSuite with BeforeAndAfterAll {
       new RolesRoutes(null), new FamiliasRoutes(null), new EtiquetasRoutes(null),
       new UbicacionesRoutes(null), new IngresosRoutes(null, null), new EgresosRoutes(null),
       new CatalogoRoutes(null), new SolicitudesRoutes(null), new CuentasRoutes(null), new AsistenciaRoutes(null), new CampanasRoutes(null),
-      new HuellasRoutes(null, null, null, null), new TareasRoutes(null, () => Nil, _ => None)
+      new HuellasRoutes(null, null, null, null), new TareasRoutes(null, () => Nil, _ => None),
+      new AccesosRoutes(null, null, () => Nil, _ => None), new ApoderadosRoutes(null), new UsuariosRoutes(null, null)
     )
   }
   private val server = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
@@ -68,6 +69,19 @@ class CorsRoutesSpec extends AnyFunSuite with BeforeAndAfterAll {
     }.distinct
     assert(operations.nonEmpty)
     operations.foreach { case (path, method) => verify(preflight(path, method), method) }
+  }
+
+  test("sin nada compartido, un miembro solo puede usar estas operaciones") {
+    import cl.familiarenacer.sga.auth.{Autenticacion, UsuarioSesion}
+    val miembro = UsuarioSesion("1", "ana", "Ana", "", Set("renacer-miembros"))
+    val permitidas = app.allRoutes.flatMap(_.caskMetadata.value).flatMap(m => m.endpoint.methods.map(_.toUpperCase -> m.endpoint.path))
+      .filter { case (metodo, ruta) => metodo != "OPTIONS" && Autenticacion.autorizar(miembro, Autenticacion.requisito(metodo, ruta.replaceAll(":[^/]+", "1"))).isEmpty }
+      .map { case (metodo, ruta) => s"$metodo $ruta" }.toSet
+    assert(permitidas.filterNot(_.matches("\\w+ /api/(ingresos|egresos|solicitudes|tareas)(/.*)?")) == Set(
+      "GET /api/accesos/mios", "GET /api/asistencia/eventos", "GET /api/campanas", "GET /api/entidades", "GET /api/personas", "GET /api/cuentas",
+      "POST /api/personas/rapida", "GET /api/personas/:id/foto", "GET /api/personas/:id/huellas", "POST /api/personas/:id/huellas", "GET /api/huellero/estado",
+      "GET /api/ubicaciones/regiones", "GET /api/ubicaciones/comunas", "GET /api/catalogo", "POST /api/catalogo", "GET /api/catalogo/buscar",
+      "GET /api/catalogo/codigo/:codigo", "GET /api/catalogo/utilitarios", "GET /api/catalogo/utilitarios/categorias"))
   }
 
   test("la respuesta GET real incluye el mismo origen, sin comodines") {

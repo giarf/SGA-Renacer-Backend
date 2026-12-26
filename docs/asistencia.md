@@ -26,7 +26,15 @@ Las escrituras comparan la versión de **una sola casilla**. Para la primera esc
 
 Las columnas booleanas comienzan sin respuesta; `false` es un “No” explícito. Nombres: 1–120 caracteres; descripciones y textos: hasta 2000; números: valor absoluto máximo de 10¹². Los nombres de columna son únicos dentro de cada evento sin distinguir mayúsculas.
 
-El frontend consulta el detalle cada tres segundos, evita aplicar respuestas anteriores a una escritura y conserva los borradores en edición. No se requiere infraestructura de WebSockets. Se mantiene el modelo de acceso de la API existente; la navegación del frontend permite los grupos de operación diaria.
+El frontend consulta el detalle cada tres segundos, evita aplicar respuestas anteriores a una escritura y conserva los borradores en edición. No se requiere infraestructura de WebSockets.
+
+## Quién puede entrar
+
+- Un administrador ve y crea todos los eventos.
+- Un miembro ve solo los eventos que un administrador compartió con él (`/api/accesos`, ver README). Dentro de ellos puede todo, incluido retirar asistencias, quitar columnas y eliminar el evento; en los demás recibe `403`.
+- Eliminar un evento borra también sus accesos compartidos.
+- Para agregar a una persona con su grupo, quien tiene un evento o campaña puede consultar sus apoderados, personas a cargo y familias, sin teléfono. `observaciones` llega vacía o con «Pendiente de confirmar». Editar esos vínculos exige la sección Entidades.
+- La búsqueda de personas, el alta rápida, el estado del huellero y registrar una huella están disponibles para cualquier miembro.
 
 ## Verificación
 

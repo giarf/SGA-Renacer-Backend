@@ -13,7 +13,7 @@ object SgaApiApp extends cask.Main {
   override def port = sys.env.get("SGA_API_PORT").map(_.toInt).getOrElse(8080)
 
   // Toda ruta exige sesión de Authentik salvo las públicas (ver auth.Autenticacion.requisito).
-  override def mainDecorators = Seq(new cl.familiarenacer.sga.auth.FiltroAutenticacion())
+  override def mainDecorators = Seq(new cl.familiarenacer.sga.auth.FiltroAutenticacion(sub => accesoRepo.vigentes(sub)))
 
   // Inicialización de Repositorios
   val entidadRepo = new EntidadRepository(DB.ctx)
@@ -36,6 +36,9 @@ object SgaApiApp extends cask.Main {
   asistenciaRepo.asegurarEsquema()
   val campanaRepo = new CampanaRepository()
   campanaRepo.asegurarEsquema()
+  // Después de asistencia y campañas: sus tablas son referenciadas.
+  val accesoRepo = new AccesoRepository()
+  accesoRepo.asegurarEsquema()
   val auditoriaRepo = new AuditoriaRepository(DB.ctx)
   auditoriaRepo.asegurarEsquema()
   val tareaRepo = new TareaRepository()
@@ -71,6 +74,7 @@ object SgaApiApp extends cask.Main {
     new CatalogoRoutes(inventarioRepo),
     new SolicitudesRoutes(solicitudRepo),
     new UsuariosRoutes(authentikAdmin, auditoriaRepo),
+    new AccesosRoutes(accesoRepo, auditoriaRepo, () => authentikAdmin.responsablesTareas(), authentikAdmin.responsableTarea),
     new CuentasRoutes(cuentaRepo),
     new AsistenciaRoutes(asistenciaRepo),
     new CampanasRoutes(campanaRepo),

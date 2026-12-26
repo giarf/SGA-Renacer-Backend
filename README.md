@@ -1002,8 +1002,12 @@ Toda ruta exige `Authorization: Bearer <token>` con el token de acceso que el fr
 | Requisito | Rutas |
 |-----------|-------|
 | Pública | `OPTIONS`; `GET /api/personas/:id/foto` y `GET /api/ingresos/compra/boleta/:id/download` (se cargan como `<img>`/enlace); `GET /.well-known/oauth-protected-resource[/mcp]`, `GET /.well-known/oauth-authorization-server`, `GET /.well-known/openid-configuration` y `POST /oauth/register` (servidor MCP, ver [docs/mcp.md](docs/mcp.md)) |
-| Administrador (`renacer-admin`) | `/api/usuarios/**`; editar o anular ingresos y egresos; entregar solicitudes; escribir cuentas; `PUT /api/catalogo/:id`; cualquier `DELETE` |
-| Operación diaria (`renacer-miembros` o admin) | Todo lo demás |
+| Administrador (`renacer-admin`) | `/api/usuarios/**`; `/api/accesos/**` salvo `GET /mios`; crear eventos o campañas; editar o anular ingresos y egresos; eliminar egresos; entregar solicitudes; cualquier ruta de `/api` sin regla propia |
+| Registro compartido (o admin) | Todo lo que cuelga de `/api/asistencia/eventos/:id` y `/api/campanas/:id`, incluido borrar |
+| Sección Entidades (o admin) | `/api/entidades/**`, `/api/personas/**`, `/api/instituciones`, `/api/etiquetas`, `/api/beneficiarios`, `/api/colaboradores`, `/api/trabajadores`, `/api/directivos`, `/api/huellero/**`, salvo lo indicado abajo |
+| Sección Familias, Catálogo o Cuentas (o admin) | `/api/familias/**`; `PUT /api/catalogo/:id`; `/api/cuentas/**`, salvo `GET /api/cuentas` |
+| Cualquier evento o campaña compartidos, o la sección (o admin) | `GET /api/personas/:id/apoderados` y `/personas-a-cargo` (Entidades), `GET /api/personas/:id/familias` (Entidades o Familias) |
+| Operación diaria (`renacer-miembros` o admin) | `GET /api/accesos/mios`; el resto de ingresos, egresos y solicitudes; tareas; ubicaciones; `GET` y `POST /api/catalogo`, sus búsquedas y utilitarios; `POST /api/personas/rapida`; `GET` y `POST /api/personas/:id/huellas`; `GET /api/huellero/estado`; los listados `GET` de entidades, personas, cuentas, eventos y campañas (con datos limitados); `/mcp` |
 
 Sin token o con token inválido: `401`. Con token pero sin el grupo: `403`.
 
@@ -1019,6 +1023,29 @@ El proveedor de Authentik debe tener **clave de firma RS256** (si no, firma con 
 | `AUTHENTIK_MEMBER_GROUP` / `AUTHENTIK_ADMIN_GROUP` / `AUTHENTIK_GATE_ADMIN_GROUP` | `renacer-miembros` / `renacer-admin` / `renacer-puerta` | Grupos del SGA |
 | `AUTHENTIK_USER_PATH` | `renacer` | Ruta de los usuarios de Renacer en Authentik |
 | `MCP_PUBLIC_URL` | `https://api.familiarenacer.cl/mcp` | URL pública del servidor MCP ([docs/mcp.md](docs/mcp.md)); cambiarla solo en local u otro dominio |
+
+### Accesos compartidos (`/api/accesos`)
+
+Un administrador puede dar a un miembro acceso a un evento, a una campaña o a una sección completa, con vencimiento opcional. Dentro de lo compartido, el invitado puede lo mismo que un administrador, incluido borrar. Solo un administrador comparte, saca invitados y crea eventos o campañas.
+
+| Método | Endpoint | Quién | Descripción |
+|--------|----------|-------|-------------|
+| `GET` | `/api/accesos/mios` | Miembro | `{ esAdmin, secciones, eventos, campanas }` vigentes, sin caché. Un admin recibe `esAdmin: true` y listas vacías |
+| `GET` | `/api/accesos/usuarios` | Admin | Miembros activos que no son admin: `[{ id, nombre }]` |
+| `GET` | `/api/accesos?tipo=&recursoId=` | Admin | Accesos vigentes de ese registro o sección |
+| `POST` | `/api/accesos` | Admin | `{ tipo, recursoId, usuarioId, venceEn }`. `201` si es nuevo; `200` si ya existía y cambia `venceEn` |
+| `DELETE` | `/api/accesos/:id` | Admin | Saca el acceso |
+
+`tipo`: `evento_asistencia` y `campana` (requieren `recursoId`); `entidades`, `familias`, `catalogo` y `cuentas` (`recursoId` null). `venceEn`: fecha futura ISO-8601, o null para que dure hasta que un admin lo saque.
+
+- El permiso se liga al `sub` de Authentik y se consulta en la base en cada petición, sin caché: sacarlo o vencer corta el acceso en la siguiente. Si la consulta falla, se deniega.
+- Los listados de eventos y campañas traen solo lo compartido con quien consulta.
+- Sin la sección, los listados que usan los formularios traen datos mínimos: `GET /api/personas` solo identificación (y el correo en la ficha cuyo correo es el del token); `GET /api/entidades` no busca en ocupación ni anotaciones; `GET /api/cuentas` deja `saldoActual` en null; el catálogo omite `valorTotalStock`, `origenDatos` y `precioReferenciaFecha`.
+- Compartir, cambiar el vencimiento y sacar quedan en `auditoria` (`objetivo_tipo` = `acceso_compartido`) con el administrador real.
+- Tabla `acceso_compartido` (`accesos.sql`, se crea al arrancar). Al borrar un evento o una campaña se borran sus accesos.
+- Con `AUTH_MODE` `log` u `off` y sin usuario identificado, los datos no se filtran, pero administrar accesos exige un administrador identificado.
+
+Pruebas: `AccesosIntegrationSpec`, con una base desechable en `ACCESOS_TEST_JDBC_URL`.
 
 ### Usuarios (`/api/usuarios`, solo administradores)
 

@@ -1,15 +1,27 @@
 package cl.familiarenacer.sga.mcp
 
 import cl.familiarenacer.sga.auth.{Autenticacion, Requisito, UsuarioSesion}
+import cl.familiarenacer.sga.modelos.TipoAcceso
 import play.api.libs.json._
 
 case class OperacionApi(metodo: String, ruta: String, requisito: Requisito, descripcion: String, ejemplo: Option[JsValue]) {
   val area: String = ruta.split('/').filter(_.nonEmpty).drop(1).headOption.getOrElse("")
-  def permitida(usuario: Option[UsuarioSesion]): Boolean = usuario.forall(u => Autenticacion.autorizar(u, requisito).isEmpty)
+  /** Para una ruta con ID de evento o campaña basta tener alguno compartido; el ID concreto se revisa al llamar. */
+  def permitida(usuario: Option[UsuarioSesion]): Boolean = usuario.forall(u => requisito match {
+    case Requisito.Registro(tipo, _) => u.esAdmin || (u.esOperador && u.accesos.registros(tipo).nonEmpty)
+    case otro => Autenticacion.autorizar(u, otro).isEmpty
+  })
+  private def permiso: String = requisito match {
+    case Requisito.Publico | Requisito.Operador => "miembro"
+    case Requisito.Admin => "administrador"
+    case Requisito.Seccion(s) => s"administrador o sección $s compartida"
+    case Requisito.Registro(tipo, _) => s"administrador o ${if (tipo == TipoAcceso.Evento) "evento compartido" else "campaña compartida"}"
+    case Requisito.GrupoPersona(s) => s"administrador, evento o campaña compartidos, o sección ${s.toSeq.sorted.mkString(" o ")} compartida"
+  }
   def coincide(metodo: String, ruta: String): Boolean = this.metodo == metodo.toUpperCase && OperacionesApi.calza(this.ruta, ruta)
   def json(usuario: Option[UsuarioSesion]): JsObject = Json.obj(
     "metodo" -> metodo, "ruta" -> ruta,
-    "permiso" -> (if (requisito == Requisito.Admin) "administrador" else "miembro"),
+    "permiso" -> permiso,
     "permitida" -> permitida(usuario), "descripcion" -> descripcion
   ) ++ ejemplo.fold(Json.obj())(e => Json.obj("ejemplo" -> e))
 }
@@ -69,7 +81,7 @@ object OperacionesApi {
     "GET /api/entidades" -> d("Busca personas e instituciones. Query: q (nombre, RUT o comuna, sin distinguir acentos) y tipo (PersonaNatural o Institucion). Úsala para obtener IDs."),
     "GET /api/entidades/existe-rut" -> d("¿Ya existe ese RUT? Query: rut."),
     "POST /api/entidades/actualizar" -> d("Actualiza una persona (formato antiguo). Prefiere PUT /api/personas/:id."),
-    "GET /api/personas" -> d("Lista todas las personas con su ficha. Es grande: usa buscar, campos y limite."),
+    "GET /api/personas" -> d("Lista todas las personas con su ficha (sin la sección Entidades, solo nombre y RUT). Es grande: usa buscar, campos y limite."),
     "GET /api/personas/:id" -> d("Ficha completa de una persona, con sus etiquetas."),
     "POST /api/personas" -> d("Registra una persona con ficha completa. Solo nombres es obligatorio. Admite foto (archivo en el campo foto, máx. 5 MB).", persona),
     "POST /api/personas/rapida" -> d("Alta mínima de una persona (miembros y administradores): nombres, apellidos y teléfono.",
@@ -122,8 +134,8 @@ object OperacionesApi {
     "DELETE /api/familias/:id/miembros/:personaId" -> d("Igual que /beneficiarios."),
 
     // Asistencia
-    "GET /api/asistencia/eventos" -> d("Lista los eventos de asistencia."),
-    "POST /api/asistencia/eventos" -> d("Crea un evento.", Json.obj("nombre" -> "Once Navideña", "fecha" -> "2026-12-20", "descripcion" -> "")),
+    "GET /api/asistencia/eventos" -> d("Lista los eventos de asistencia que tu cuenta puede ver."),
+    "POST /api/asistencia/eventos" -> d("Crea un evento (solo administradores).", Json.obj("nombre" -> "Once Navideña", "fecha" -> "2026-12-20", "descripcion" -> "")),
     "GET /api/asistencia/eventos/:eventoId" -> d("Detalle de un evento: columnas y asistentes (con el id de asistencia de cada uno)."),
     "DELETE /api/asistencia/eventos/:eventoId" -> d("Elimina un evento con toda su asistencia."),
     "POST /api/asistencia/eventos/:eventoId/personas" -> d("Registra la asistencia de una persona.", Json.obj("personaId" -> 12)),
@@ -134,8 +146,8 @@ object OperacionesApi {
       Json.obj("valor" -> true, "version" -> 0)),
 
     // Campañas
-    "GET /api/campanas" -> d("Lista las campañas."),
-    "POST /api/campanas" -> d("Crea una campaña. plantilla: apadrinamiento o personalizada.", Json.obj("nombre" -> "Navidad 2026", "fecha" -> "2026-12-24", "descripcion" -> "", "plantilla" -> "apadrinamiento")),
+    "GET /api/campanas" -> d("Lista las campañas que tu cuenta puede ver."),
+    "POST /api/campanas" -> d("Crea una campaña (solo administradores). plantilla: apadrinamiento o personalizada.", Json.obj("nombre" -> "Navidad 2026", "fecha" -> "2026-12-24", "descripcion" -> "", "plantilla" -> "apadrinamiento")),
     "GET /api/campanas/:id" -> d("Detalle de una campaña con IDs y versiones de columnas, participantes y celdas. Consúltalo antes de editar."),
     "PUT /api/campanas/:id/estado" -> d("Cambia el estado (borrador, activa, cerrada) con la versión actual de la campaña.", Json.obj("estado" -> "activa", "version" -> 1)),
     "PUT /api/campanas/:id/usa-padrinos" -> d("Muestra u oculta al padrino / madrina en la campaña con su versión actual. Ocultarlo no borra las asignaciones.", Json.obj("usaPadrinos" -> false, "version" -> 1)),
@@ -181,7 +193,7 @@ object OperacionesApi {
     "GET /api/catalogo/utilitarios/categorias" -> d("Categorías usadas en el catálogo."),
 
     // Cuentas
-    "GET /api/cuentas" -> d("Cuentas y fondos con su saldo."),
+    "GET /api/cuentas" -> d("Cuentas y fondos con su saldo (saldoActual es null sin la sección Cuentas)."),
     "GET /api/cuentas/:id" -> d("Una cuenta con su saldo."),
     "POST /api/cuentas" -> d("Crea una cuenta.", Json.obj("nombre" -> "Fondo Navidad")),
     "PUT /api/cuentas/:id" -> d("Renombra una cuenta.", Json.obj("nombre" -> "Fondo Navidad 2026")),
@@ -241,6 +253,14 @@ object OperacionesApi {
     // Ubicaciones
     "GET /api/ubicaciones/regiones" -> d("Regiones de Chile."),
     "GET /api/ubicaciones/comunas" -> d("Comunas. Query opcional: regionId."),
+
+    // Accesos compartidos
+    "GET /api/accesos/mios" -> d("Lo que tienes compartido y vigente: secciones, eventos y campañas."),
+    "GET /api/accesos/usuarios" -> d("Miembros activos con los que se puede compartir."),
+    "GET /api/accesos" -> d("Con quién está compartido un registro o sección. Query: tipo (evento_asistencia, campana, entidades, familias, catalogo o cuentas) y recursoId (solo evento_asistencia y campana)."),
+    "POST /api/accesos" -> d("Comparte un evento, una campaña o una sección completa con un miembro. Dentro de lo compartido puede lo mismo que un administrador, incluso borrar. venceEn null = hasta que se quite. Si ya lo tenía, cambia el vencimiento.",
+      Json.obj("tipo" -> "campana", "recursoId" -> 3, "usuarioId" -> 12, "venceEn" -> "2026-12-31T23:59:00Z")),
+    "DELETE /api/accesos/:id" -> d("Quita un acceso compartido. Se corta de inmediato."),
 
     // Usuarios (Authentik)
     "GET /api/usuarios" -> d("Usuarios del SGA en Authentik."),

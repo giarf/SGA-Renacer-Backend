@@ -1,6 +1,7 @@
 package cl.familiarenacer.sga.api.routes
 
 import cl.familiarenacer.sga.api.ApiSupport
+import cl.familiarenacer.sga.auth.Autenticacion
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.modelos.AsistenciaJson._
 import cl.familiarenacer.sga.repositorios.AsistenciaRepository
@@ -35,7 +36,7 @@ class AsistenciaRoutes(repo: AsistenciaRepository)(implicit cc: castor.Context, 
   def valorOptions(eventoId: Int, asistenciaId: Int, columnaId: Int) = corsOptions()
 
   @cask.get("/api/asistencia/eventos")
-  def listar() = safely { respond(Json.toJson(repo.listar())) }
+  def listar() = safely { respond(Json.toJson(repo.listar().filter(e => Autenticacion.tieneRegistro(TipoAcceso.Evento, e.id)))) }
 
   @cask.post("/api/asistencia/eventos")
   def crear(request: cask.Request) = safely {

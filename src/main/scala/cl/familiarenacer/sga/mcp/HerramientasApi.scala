@@ -17,7 +17,7 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
 
   val herramientas: List[Herramienta] = List(
     Herramienta("quien_soy", "Quién soy",
-      "Devuelve el usuario que inició sesión y su rol (miembro o administrador), que determina qué operaciones puede hacer.",
+      "Devuelve el usuario que inició sesión y su rol (miembro o administrador) y lo que tiene compartido (secciones, eventos y campañas), que determinan qué puede hacer.",
       objeto(), (_, ctx) => quienSoy(ctx.usuario)),
     Herramienta("listar_operaciones", "Listar operaciones de la API",
       "Lista lo que se puede hacer en el SGA: método, ruta, descripción, si tu cuenta tiene permiso y un cuerpo de ejemplo. " +
@@ -64,7 +64,8 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
 
   private def quienSoy(usuario: Option[UsuarioSesion]): JsValue = usuario match {
     case Some(u) => Json.obj("nombre" -> u.nombre, "usuario" -> u.username, "correo" -> u.email,
-      "rol" -> (if (u.esAdmin) "administrador" else if (u.esOperador) "miembro" else "sin acceso"), "grupos" -> u.grupos.toList.sorted)
+      "rol" -> (if (u.esAdmin) "administrador" else if (u.esOperador) "miembro" else "sin acceso"), "grupos" -> u.grupos.toList.sorted) ++
+      (if (u.esAdmin) Json.obj("compartido" -> "todo") else Json.obj("compartido" -> u.accesos.json))
     case None => Json.obj("rol" -> (if (Autenticacion.modo == "enforce") "desconocido" else s"sin autenticación (AUTH_MODE=${Autenticacion.modo})"))
   }
 
@@ -152,10 +153,10 @@ class HerramientasApi(operaciones: () => List[OperacionApi], cliente: ClienteApi
   private def operacion(metodo: String, ruta: String, usuario: Option[UsuarioSesion]): OperacionApi = {
     val candidatas = catalogo.filter(o => OperacionesApi.calza(o.ruta, ruta))
     // El permiso se calcula con la ruta concreta, igual que el filtro de autenticación.
-    def permitida = usuario.forall(u => Autenticacion.autorizar(u, Autenticacion.requisito(metodo, ruta)).isEmpty)
+    val rechazo = usuario.flatMap(u => Autenticacion.autorizar(u, Autenticacion.requisito(metodo, ruta)))
     candidatas.find(_.metodo == metodo) match {
-      case Some(o) if permitida => o
-      case Some(_) => throw ErrorHerramienta(s"403: tu cuenta no tiene permiso para $metodo $ruta (requiere administrador).")
+      case Some(o) if rechazo.isEmpty => o
+      case Some(_) => throw ErrorHerramienta(s"403: tu cuenta no tiene permiso para $metodo $ruta. ${rechazo.getOrElse("")}")
       case None if candidatas.nonEmpty =>
         throw ErrorHerramienta(s"$ruta no admite $metodo; admite ${candidatas.map(_.metodo).distinct.mkString(", ")}.")
       case None => throw ErrorHerramienta(s"No existe la operación $metodo $ruta. Usa listar_operaciones para ver las rutas.")

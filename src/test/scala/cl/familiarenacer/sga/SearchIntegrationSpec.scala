@@ -71,6 +71,18 @@ class SearchIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assert(repo.buscarItems("%").isEmpty)
     assert(repo.buscarItems("manta inexistente").isEmpty)
   }
+  test("buscar solo por identificación no revela ocupación ni anotaciones") {
+    Using.resource(db.dataSource.getConnection)(c => Using.resource(c.createStatement()) { s =>
+      s.execute("UPDATE persona_natural SET ocupacion = 'Carpintera' WHERE entidad_id = 5")
+      s.execute("UPDATE entidad SET anotaciones = 'tratamiento reservado' WHERE id = 5")
+    })
+    val repo = new EntidadRepository(db)
+    for (q <- Seq("carpintera", "reservado")) {
+      assert(ids(q) == Set(5), q)
+      assert(repo.listarEntidadesUnificadas(None, Some(q), soloIdentificacion = true).isEmpty, q)
+    }
+    for (q <- Seq("valeria robles", "maria", "12345678k")) assert(repo.listarEntidadesUnificadas(None, Some(q), soloIdentificacion = true).map(_.id).toSet == ids(q), q)
+  }
   test("PersonaNatural encuentra todas las personas al buscar y al listar") {
     for (tipo <- Seq("PersonaNatural", "personanatural", " PERSONANATURAL ")) {
       for (q <- Seq("Val", "VAL", "Valeria Robles", "robles val"))

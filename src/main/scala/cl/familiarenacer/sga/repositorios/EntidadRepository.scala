@@ -200,8 +200,10 @@ class EntidadRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
    * 
    * @param tipoFiltro Filtra por tipo de entidad (Persona, Institucion, etc.)
    * @param queryBusqueda Busca por nombre (con unaccent) o RUT parcial - ej: "ju" encuentra "Juan"
+   * @param soloIdentificacion No busca en ocupación ni anotaciones, para no revelar datos de la ficha.
    */
-  def listarEntidadesUnificadas(tipoFiltro: Option[String] = None, queryBusqueda: Option[String] = None): List[EntidadResumen] = {
+  def listarEntidadesUnificadas(tipoFiltro: Option[String] = None, queryBusqueda: Option[String] = None,
+                                soloIdentificacion: Boolean = false): List[EntidadResumen] = {
     val tipoNormalizado = tipoFiltro.map(_.trim.toLowerCase(java.util.Locale.ROOT))
     val esPersona = tipoNormalizado.contains("personanatural")
     queryBusqueda match {
@@ -230,10 +232,11 @@ class EntidadRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
                       regexp_replace(unaccent(lower(
                         coalesce(${p.map(_.nombres)}, '') || ' ' ||
                         coalesce(${p.flatMap(_.apellidos)}, '') || ' ' ||
-                        coalesce(${p.flatMap(_.ocupacion)}, '') || ' ' ||
                         coalesce(${i.map(_.razonSocial)}, '') || ' ' ||
                         coalesce(${i.flatMap(_.nombreFantasia)}, '') || ' ' ||
-                        coalesce(${e.anotaciones}, '') || ' ' || coalesce(${e.rut}, '')
+                        CASE WHEN ${lift(soloIdentificacion)} THEN '' ELSE
+                          coalesce(${p.flatMap(_.ocupacion)}, '') || ' ' || coalesce(${e.anotaciones}, '') || ' ' END ||
+                        coalesce(${e.rut}, '')
                       )), '[^[:alnum:]]+', ' ', 'g'), search_word.value
                     ) = 0
                   ))
