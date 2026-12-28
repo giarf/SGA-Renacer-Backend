@@ -1,8 +1,7 @@
 package cl.familiarenacer.sga.repositorios
 
-import cl.familiarenacer.sga.modelos.{CuentaFinanciera, DetalleEgresoRecurso, DetalleIngresoRecurso, EgresoDetalle, EgresoPecuniario, EgresoRecurso, IngresoRecurso, ItemCatalogo}
+import cl.familiarenacer.sga.modelos.{CuentaFinanciera, DetalleEgresoRecurso, DetalleIngresoRecurso, EgresoDeCompra, EgresoDetalle, EgresoPecuniario, EgresoRecurso, IngresoRecurso, ItemCatalogo}
 import io.getquill._
-import java.sql.DriverManager
 
 /**
  * Repositorio para manejar la persistencia de Egresos.
@@ -119,10 +118,17 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   ): Long = {
     ctx.transaction {
       val actual = ctx.run(
-        query[EgresoRecurso].filter(_.id == lift(id))
+        query[EgresoRecurso].filter(_.id == lift(id)).forUpdate
       ).headOption.getOrElse(
         throw new NoSuchElementException(s"Egreso con ID $id no encontrado")
       )
+      exigirIndependiente(actual)
+      if (actual.estado.exists(_.equalsIgnoreCase("Anulado"))) {
+        throw new IllegalArgumentException("No se puede editar un egreso anulado")
+      }
+      if (egreso.estado.exists(_.equalsIgnoreCase("Anulado"))) {
+        throw new IllegalArgumentException("Para anular un egreso usa la acción de anular")
+      }
 
       val pecActual = ctx.run(
         query[EgresoPecuniario].filter(_.egresoId == lift(id))
@@ -167,19 +173,14 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     detalles: List[DetalleEgresoRecurso]
   ): Long = {
     ctx.transaction {
+      // La fecha original, antes de editar: con ella se revisa si hubo ingresos posteriores.
+      val fechaAnterior = ctx.run(query[EgresoRecurso].filter(_.id == lift(id)).forUpdate).headOption.flatMap(_.fecha)
       val filas = actualizarEgreso(id, egreso, pecuniario)
       if (detalles.nonEmpty) {
-        val actual = ctx.run(query[EgresoRecurso].filter(_.id == lift(id))).headOption.getOrElse(
-          throw new NoSuchElementException(s"Egreso con ID $id no encontrado")
-        )
-        if (actual.estado.exists(_.equalsIgnoreCase("Anulado"))) {
-          throw new IllegalArgumentException("No se puede editar un egreso anulado")
-        }
-
         val detallesActuales = ctx.run(query[DetalleEgresoRecurso].filter(_.egresoId == lift(Option(id))))
         detallesActuales.foreach { detalleActual =>
           val itemId = detalleActual.itemCatalogoId.getOrElse(throw new IllegalArgumentException("Detalle actual sin itemCatalogoId"))
-          if (existeIngresoPosterior(itemId, actual.fecha, id)) {
+          if (existeIngresoPosterior(itemId, fechaAnterior, id)) {
             throw new IllegalArgumentException(s"No se puede editar el item $itemId porque tiene ingresos posteriores que recalcularon PPP")
           }
         }
@@ -208,8 +209,9 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
 
   def anularEgreso(id: Int): Boolean = {
     ctx.transaction {
-      val egresoOpt = ctx.run(query[EgresoRecurso].filter(_.id == lift(id))).headOption
+      val egresoOpt = ctx.run(query[EgresoRecurso].filter(_.id == lift(id)).forUpdate).headOption
       egresoOpt.exists { egreso =>
+        exigirIndependiente(egreso)
         if (egreso.estado.exists(_.equalsIgnoreCase("Anulado"))) {
           throw new IllegalArgumentException("El egreso ya está anulado")
         }
@@ -252,10 +254,11 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   def eliminarEgreso(id: Int): Boolean = {
     ctx.transaction {
       val egresoOpt = ctx.run(
-        query[EgresoRecurso].filter(_.id == lift(id))
+        query[EgresoRecurso].filter(_.id == lift(id)).forUpdate
       ).headOption
 
       egresoOpt.exists { egreso =>
+        exigirIndependiente(egreso)
         val pecuniario = ctx.run(
           query[EgresoPecuniario].filter(_.egresoId == lift(id))
         ).headOption
@@ -264,16 +267,11 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
           query[DetalleEgresoRecurso].filter(_.egresoId == lift(Option(id)))
         )
 
-        pecuniario.foreach { pec =>
-          val monto = egreso.montoTotal.getOrElse(BigDecimal(0))
-          pec.cuentaOrigenId.foreach { cuentaId =>
-            // Al eliminar un egreso pecuniario se revierte el descuento.
-            ajustarSaldoCuenta(cuentaId, monto)
-          }
+        // Un egreso anulado ya devolvió su dinero y su stock.
+        if (!egreso.estado.exists(_.equalsIgnoreCase("Anulado"))) {
+          pecuniario.flatMap(_.cuentaOrigenId).foreach(ajustarSaldoCuenta(_, egreso.montoTotal.getOrElse(BigDecimal(0))))
+          detallesAsociados.foreach(revertirInventarioPorDetalle)
         }
-
-        // Si se elimina el egreso, revertimos la salida de stock asociada.
-        detallesAsociados.foreach(revertirInventarioPorDetalle)
 
         ctx.run(
           query[DetalleEgresoRecurso].filter(_.egresoId == lift(Option(id))).delete
@@ -289,6 +287,12 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       }
     }
   }
+
+  /** El egreso automático de una compra solo cambia al editar o anular la compra; por separado se descuadraría la cuenta. */
+  private def exigirIndependiente(egreso: EgresoRecurso): Unit =
+    if (EgresoDeCompra.es(egreso)) {
+      throw new IllegalArgumentException("Este egreso es el pago de una compra: edita o anula la compra")
+    }
 
   private def reconciliarPecuniarioEnActualizacion(
     egresoId: Int,
@@ -361,34 +365,21 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     }
   }
 
-  private def existeIngresoPosterior(itemId: Int, fechaEgreso: Option[java.time.LocalDate], egresoId: Int): Boolean = {
-    val conn = abrirConexion()
-    try {
-      val ps = conn.prepareStatement(
-        """
-          SELECT 1
-          FROM detalle_ingreso_recurso dir
-          JOIN ingreso_recurso ir ON ir.id = dir.ingreso_id
-          JOIN egreso_recurso er_actual ON er_actual.id = ?
-          WHERE dir.item_catalogo_id = ?
-            AND COALESCE(ir.estado, 'Cerrado') <> 'Anulado'
-            AND (
-              ir.fecha > er_actual.fecha
-              OR (ir.fecha = er_actual.fecha AND COALESCE(ir.created_at, ir.fecha::timestamp) > COALESCE(er_actual.created_at, er_actual.fecha::timestamp))
-            )
-          LIMIT 1
-        """
-      )
-      ps.setInt(1, egresoId)
-      ps.setInt(2, itemId)
-      val rs = ps.executeQuery()
-      try rs.next()
-      finally {
-        rs.close()
-        ps.close()
-      }
-    } finally conn.close()
-  }
+  private def existeIngresoPosterior(itemId: Int, fechaEgreso: Option[java.time.LocalDate], egresoId: Int): Boolean =
+    ctx.run(quote {
+      infix"""SELECT dir.id
+        FROM detalle_ingreso_recurso dir
+        JOIN ingreso_recurso ir ON ir.id = dir.ingreso_id
+        JOIN egreso_recurso er_actual ON er_actual.id = ${lift(egresoId)}
+        WHERE dir.item_catalogo_id = ${lift(itemId)}
+          AND COALESCE(ir.estado, 'Cerrado') <> 'Anulado'
+          AND (
+            ir.fecha > ${lift(fechaEgreso)}::date
+            OR (ir.fecha = ${lift(fechaEgreso)}::date
+              AND COALESCE(ir.created_at, ir.fecha::timestamp) > COALESCE(er_actual.created_at, ir.fecha::timestamp))
+          )
+        LIMIT 1""".as[Query[Int]]
+    }).nonEmpty
 
   /**
    * Descuenta el detalle del inventario y lo devuelve con el precio efectivamente aplicado.
@@ -549,12 +540,5 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       infix"""UPDATE egreso_recurso SET solicitud_id = ${lift(solicitudId)} WHERE id = ${lift(egresoId)}""".as[Update[EgresoRecurso]]
     })
 
-  private def abrirConexion(): java.sql.Connection = {
-    val host = sys.env.getOrElse("DATABASE_HOST", "localhost")
-    val port = sys.env.getOrElse("DATABASE_PORT", "5432")
-    val database = sys.env.getOrElse("DATABASE_NAME", "sga_renacer")
-    val user = sys.env.getOrElse("DATABASE_USER", "postgres")
-    val password = sys.env.getOrElse("DATABASE_PASSWORD", "")
-    DriverManager.getConnection(s"jdbc:postgresql://$host:$port/$database", user, password)
-  }
+  private def abrirConexion(): java.sql.Connection = ctx.dataSource.getConnection
 }

@@ -18,6 +18,13 @@ case class EgresoRecurso(
   estado: Option[String] = None
 )
 
+/** Egreso que registra el pago de una compra. Se reconoce por su propósito: el tipo cambió con el tiempo ("Ajuste", "Pago Compra"). */
+object EgresoDeCompra {
+  private val prefijo = "Compra asociada al ingreso "
+  def proposito(ingresoId: Int): String = s"$prefijo$ingresoId"
+  def es(egreso: EgresoRecurso): Boolean = egreso.propositoEspecifico.exists(_.matches(s"$prefijo\\d+"))
+}
+
 /**
  * Complemento financiero opcional del egreso (egreso_pecuniario).
  */

@@ -1,8 +1,7 @@
 package cl.familiarenacer.sga.repositorios
 
-import cl.familiarenacer.sga.modelos.{IngresoDetalle, IngresoDonacion, IngresoPecuniario, IngresoRecurso, IngresoCompra, IngresoSubvencion, DetalleIngresoRecurso, DetalleEgresoRecurso, CuentaFinanciera, IngresoHistorial, ItemCatalogo, EgresoRecurso, EgresoPecuniario, DetalleDonacionInput, OrigenDatos}
+import cl.familiarenacer.sga.modelos.{IngresoDetalle, IngresoDonacion, IngresoPecuniario, IngresoRecurso, IngresoCompra, IngresoSubvencion, DetalleIngresoRecurso, CuentaFinanciera, IngresoHistorial, ItemCatalogo, EgresoRecurso, EgresoPecuniario, DetalleDonacionInput, EgresoDeCompra, OrigenDatos}
 import io.getquill._
-import java.sql.DriverManager
 
 /**
  * Repositorio especializado en la gestión de Ingresos (Donaciones, Compras, Subvenciones, Pecuniarios).
@@ -167,40 +166,6 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   }
 
   /**
-   * Registra un Ingreso Pecuniario standalone (sin ser donación ni compra).
-   * Útil para registrar transferencias, depósitos, etc.
-   *
-   * @return El ID del ingreso generado.
-   */
-  def registrarPecuniario(ingreso: IngresoRecurso, pecuniario: IngresoPecuniario): Long = {
-    ctx.transaction {
-      val ingresoId = ctx.run(
-        query[IngresoRecurso]
-          .insertValue(lift(ingreso))
-          .returningGenerated(_.id)
-      )
-
-      val pecuniarioConId = pecuniario.copy(ingresoId = Some(ingresoId))
-      ctx.run(
-        query[IngresoPecuniario].insertValue(lift(pecuniarioConId))
-      )
-
-      // Actualizar saldo de la cuenta
-      val monto = ingreso.montoTotal.getOrElse(BigDecimal(0))
-      val cero = BigDecimal(0)
-      pecuniario.cuentaDestinoId.foreach { cuentaId =>
-        ctx.run(
-          query[CuentaFinanciera]
-            .filter(_.id == lift(cuentaId))
-            .update(c => c.saldoActual -> Option(c.saldoActual.getOrElse(lift(cero)) + lift(monto)))
-        )
-      }
-
-      ingresoId.toLong
-    }
-  }
-
-  /**
    * Ajuste de entrada: hay más bienes o dinero que lo registrado (el de salida es un egreso tipo "Ajuste").
    * Los bienes entran valorizados a su PPP vigente, así el ajuste corrige el stock sin mover el costo promedio;
    * el dinero suma al saldo de la cuenta. Anular el ingreso revierte ambos efectos como cualquier otro ingreso.
@@ -301,43 +266,45 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   }
 
   /**
-   * Lista todos los ingresos.
-   */
-  def listarIngresos(): List[IngresoRecurso] = {
-    ctx.run(query[IngresoRecurso])
-  }
-
-  /**
    * Lista los ingresos con un tipo semántico para historial.
    */
   def listarIngresosConTipo(): List[IngresoHistorial] = {
     val ingresos = ctx.run(query[IngresoRecurso])
-    val compras = ctx.run(query[IngresoCompra]).flatMap(_.ingresoId).toSet
-    val subvenciones = ctx.run(query[IngresoSubvencion]).flatMap(_.ingresoId).toSet
-    val donaciones = ctx.run(query[IngresoDonacion]).flatMap(_.ingresoId).toSet
-    val pecuniarios = ctx.run(query[IngresoPecuniario]).flatMap(_.ingresoId).toSet
-    val detallesMap = ctx.run(query[DetalleIngresoRecurso]).flatMap(_.ingresoId).groupBy(identity).view.mapValues(_.size).toMap
+    val filasCompra = ctx.run(query[IngresoCompra])
+    val filasSubvencion = ctx.run(query[IngresoSubvencion])
+    val filasDonacion = ctx.run(query[IngresoDonacion])
+    val compras = filasCompra.flatMap(_.ingresoId).toSet
+    val subvenciones = filasSubvencion.flatMap(_.ingresoId).toSet
+    val donaciones = filasDonacion.flatMap(_.ingresoId).toSet
+    val pecuniarios = ctx.run(query[IngresoPecuniario].map(_.ingresoId)).flatten.toSet
+    val conDetalles = ctx.run(query[DetalleIngresoRecurso].map(_.ingresoId).distinct).flatten.toSet
 
-    val descripcionCompra = ctx.run(query[IngresoCompra]).flatMap { compra =>
-      compra.ingresoId.map(_ -> compra.numeroFacturaBoleta.orElse(compra.montoNeto.map(n => s"Factura ${compra.numeroFacturaBoleta.getOrElse("")} - Neto $n")))
-    }.collect { case (id, Some(desc)) => id -> desc }.toMap
+    val descripcionCompra = (for {
+      compra <- filasCompra
+      id <- compra.ingresoId
+      desc <- compra.numeroFacturaBoleta.orElse(compra.montoNeto.map(n => s"Factura  - Neto $n"))
+    } yield id -> desc).toMap
 
-    val descripcionDonacion = ctx.run(query[IngresoDonacion]).flatMap { donacion =>
-      donacion.ingresoId.map(_ -> donacion.propositoEspecifico)
-    }.collect { case (id, Some(desc)) => id -> desc }.toMap
+    val descripcionDonacion = (for {
+      donacion <- filasDonacion
+      id <- donacion.ingresoId
+      desc <- donacion.propositoEspecifico
+    } yield id -> desc).toMap
 
-    val descripcionSubvencion = ctx.run(query[IngresoSubvencion]).flatMap { sub =>
-      sub.ingresoId.map(_ -> sub.nombreProyecto)
-    }.collect { case (id, Some(desc)) => id -> desc }.toMap
+    val descripcionSubvencion = (for {
+      sub <- filasSubvencion
+      id <- sub.ingresoId
+      desc <- sub.nombreProyecto
+    } yield id -> desc).toMap
 
     ingresos.map { ingreso =>
       val id = ingreso.id
       val esAjuste = ingreso.tipoTransaccion.exists(_.equalsIgnoreCase("Ajuste"))
       val tipo =
-        if (esAjuste) { if (detallesMap.getOrElse(id, 0) > 0) "AjusteBienes" else "AjustePecuniario" }
+        if (esAjuste) { if (conDetalles.contains(id)) "AjusteBienes" else "AjustePecuniario" }
         else if (compras.contains(id)) "Compra"
         else if (subvenciones.contains(id)) "Subvencion"
-        else if (donaciones.contains(id) && detallesMap.getOrElse(id, 0) > 0) "DonacionBienes"
+        else if (donaciones.contains(id) && conDetalles.contains(id)) "DonacionBienes"
         else if (donaciones.contains(id)) "DonacionPecuniaria"
         else if (pecuniarios.contains(id)) "IngresoPecuniario"
         else ingreso.tipoTransaccion.getOrElse("Ingreso")
@@ -391,11 +358,14 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     detalles: List[DetalleIngresoRecurso]
   ): Long = {
     ctx.transaction {
-      val actual = ctx.run(query[IngresoRecurso].filter(_.id == lift(id))).headOption.getOrElse(
+      val actual = ctx.run(query[IngresoRecurso].filter(_.id == lift(id)).forUpdate).headOption.getOrElse(
         throw new NoSuchElementException(s"Ingreso con ID $id no encontrado")
       )
       if (actual.estado.exists(_.equalsIgnoreCase("Anulado"))) {
         throw new IllegalArgumentException("No se puede editar un ingreso anulado")
+      }
+      if (ingreso.estado.exists(_.equalsIgnoreCase("Anulado"))) {
+        throw new IllegalArgumentException("Para anular un ingreso usa la acción de anular")
       }
 
       def validarEntidad(campo: String, valor: Option[Int]): Unit = valor.foreach { entidadId =>
@@ -417,6 +387,13 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       val montoNuevo = if (detalles.nonEmpty) {
         detalles.map(d => d.cantidad.getOrElse(BigDecimal(0)) * d.precioUnitarioIngreso.getOrElse(BigDecimal(0))).sum
       } else ingreso.montoTotal.orElse(actual.montoTotal).getOrElse(BigDecimal(0))
+
+      val pecuniarioActual = ctx.run(query[IngresoPecuniario].filter(_.ingresoId == lift(Option(id)))).headOption
+      val compraActual = ctx.run(query[IngresoCompra].filter(_.ingresoId == lift(Option(id)))).headOption
+      val montoAnterior = actual.montoTotal.getOrElse(BigDecimal(0))
+      if (montoNuevo <= 0 && montoNuevo != montoAnterior && (pecuniarioActual.isDefined || compraActual.isDefined)) {
+        throw new IllegalArgumentException("El monto total debe ser mayor a 0")
+      }
 
       val filas = ctx.run(
         query[IngresoRecurso]
@@ -443,7 +420,7 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       }
       compra.foreach { c =>
         ctx.run(query[IngresoCompra].filter(_.ingresoId == lift(Option(id))).update(
-          _.cuentaOrigenId -> lift(c.cuentaOrigenId),
+          _.cuentaOrigenId -> lift(c.cuentaOrigenId.orElse(compraActual.flatMap(_.cuentaOrigenId))),
           _.numeroFacturaBoleta -> lift(c.numeroFacturaBoleta.map(_.trim).filter(_.nonEmpty)),
           _.montoNeto -> lift(c.montoNeto),
           _.montoIva -> lift(c.montoIva)
@@ -454,6 +431,14 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
           _.nombreProyecto -> lift(s.nombreProyecto.map(_.trim).filter(_.nonEmpty)),
           _.fechaRendicionLimite -> lift(s.fechaRendicionLimite)
         ))
+      }
+
+      if (montoNuevo != montoAnterior) {
+        pecuniarioActual.flatMap(_.cuentaDestinoId).foreach(ajustarSaldoCuenta(_, montoNuevo - montoAnterior))
+      }
+      compraActual.foreach { c =>
+        val cuentaNueva = compra.flatMap(_.cuentaOrigenId).orElse(c.cuentaOrigenId)
+        actualizarPagoCompra(id, pagoVigenteCompra(id, c, montoAnterior), cuentaNueva, montoNuevo)
       }
 
       if (detalles.nonEmpty) {
@@ -478,8 +463,7 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
           ))
         }
 
-        val esCompra = ctx.run(query[IngresoCompra].filter(_.ingresoId == lift(Option(id))).nonEmpty)
-        if (esCompra) (detallesActuales ++ detalles).flatMap(_.itemCatalogoId).distinct.foreach(inventario.recalcularPrecioReferencia)
+        if (compraActual.isDefined) (detallesActuales ++ detalles).flatMap(_.itemCatalogoId).distinct.foreach(inventario.recalcularPrecioReferencia)
       }
 
       filas
@@ -488,6 +472,7 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
 
   def anularIngreso(id: Int): Boolean = {
     ctx.transaction {
+      ctx.run(query[IngresoRecurso].filter(_.id == lift(id)).forUpdate)
       val detalle = obtenerIngresoDetalle(id).getOrElse(throw new NoSuchElementException(s"Ingreso con ID $id no encontrado"))
       if (detalle.ingreso.estado.exists(_.equalsIgnoreCase("Anulado"))) {
         throw new IllegalArgumentException("El ingreso ya está anulado")
@@ -504,7 +489,8 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
         pec.cuentaDestinoId.foreach(cuentaId => ajustarSaldoCuenta(cuentaId, -detalle.ingreso.montoTotal.getOrElse(BigDecimal(0))))
       }
       detalle.compra.foreach { compra =>
-        compra.cuentaOrigenId.foreach(cuentaId => ajustarSaldoCuenta(cuentaId, detalle.ingreso.montoTotal.getOrElse(BigDecimal(0))))
+        pagoVigenteCompra(id, compra, detalle.ingreso.montoTotal.getOrElse(BigDecimal(0)))
+          .foreach { case (cuentaId, monto) => ajustarSaldoCuenta(cuentaId, monto) }
         anularEgresoAutomaticoCompra(id)
       }
       detalle.detalles.foreach(d => aplicarDiferenciaIngreso(d, revertir = true))
@@ -514,16 +500,6 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       if (detalle.compra.isDefined) detalle.detalles.flatMap(_.itemCatalogoId).distinct.foreach(inventario.recalcularPrecioReferencia)
       anulado
     }
-  }
-
-  /**
-   * Elimina un ingreso.
-   * NOTA: Esto debería eliminar en cascada los detalles asociados si están configurados en la DB.
-   */
-  def eliminarIngreso(id: Int): Boolean = {
-    ctx.run(
-      query[IngresoRecurso].filter(_.id == lift(id)).delete
-    ) > 0
   }
 
   private def ajustarSaldoCuenta(cuentaId: Int, delta: BigDecimal): Unit = {
@@ -557,53 +533,55 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     ))
   }
 
-  private def existeEgresoPosterior(itemId: Int, fechaIngreso: Option[java.time.LocalDate], ingresoId: Int): Boolean = {
-    val conn = abrirConexion()
-    try {
-      val ps = conn.prepareStatement(
-        """
-          SELECT 1
-          FROM detalle_egreso_recurso der
-          JOIN egreso_recurso er ON er.id = der.egreso_id
-          JOIN ingreso_recurso ir_actual ON ir_actual.id = ?
-          WHERE der.item_catalogo_id = ?
-            AND COALESCE(er.estado, 'Cerrado') <> 'Anulado'
-            AND (
-              er.fecha > ir_actual.fecha
-              OR (er.fecha = ir_actual.fecha AND COALESCE(er.created_at, er.fecha::timestamp) > COALESCE(ir_actual.created_at, ir_actual.fecha::timestamp))
-            )
-          LIMIT 1
-        """
-      )
-      ps.setInt(1, ingresoId)
-      ps.setInt(2, itemId)
-      val rs = ps.executeQuery()
-      try rs.next()
-      finally {
-        rs.close()
-        ps.close()
-      }
-    } finally conn.close()
-  }
+  private def existeEgresoPosterior(itemId: Int, fechaIngreso: Option[java.time.LocalDate], ingresoId: Int): Boolean =
+    ctx.run(quote {
+      infix"""SELECT der.id
+        FROM detalle_egreso_recurso der
+        JOIN egreso_recurso er ON er.id = der.egreso_id
+        JOIN ingreso_recurso ir_actual ON ir_actual.id = ${lift(ingresoId)}
+        WHERE der.item_catalogo_id = ${lift(itemId)}
+          AND COALESCE(er.estado, 'Cerrado') <> 'Anulado'
+          AND (
+            er.fecha > ${lift(fechaIngreso)}::date
+            OR (er.fecha = ${lift(fechaIngreso)}::date
+              AND COALESCE(er.created_at, er.fecha::timestamp) > COALESCE(ir_actual.created_at, er.fecha::timestamp))
+          )
+        LIMIT 1""".as[Query[Int]]
+    }).nonEmpty
 
-  private def anularEgresoAutomaticoCompra(ingresoId: Int): Unit = {
-    val egresos = ctx.run(
-      query[EgresoRecurso]
-        .filter(e => e.propositoEspecifico == lift(Option(s"Compra asociada al ingreso $ingresoId")))
-    )
-    egresos.foreach { egreso =>
+  private def egresosDeCompra(ingresoId: Int): List[EgresoRecurso] =
+    ctx.run(query[EgresoRecurso].filter(_.propositoEspecifico == lift(Option(EgresoDeCompra.proposito(ingresoId)))).forUpdate)
+
+  /**
+   * Cuenta y monto que la compra tiene descontados hoy. Manda su egreso automático, que guarda lo que salió de verdad;
+   * si está anulado, el dinero ya se devolvió. Las compras anteriores a esos egresos usan sus propios datos.
+   */
+  private def pagoVigenteCompra(ingresoId: Int, compra: IngresoCompra, montoCompra: BigDecimal): Option[(Int, BigDecimal)] =
+    egresosDeCompra(ingresoId) match {
+      case Nil => compra.cuentaOrigenId.map(_ -> montoCompra)
+      case egresos => egresos.find(!_.estado.exists(_.equalsIgnoreCase("Anulado"))).flatMap { egreso =>
+        ctx.run(query[EgresoPecuniario].filter(_.egresoId == lift(egreso.id))).headOption.flatMap(_.cuentaOrigenId)
+          .map(_ -> egreso.montoTotal.getOrElse(BigDecimal(0)))
+      }
+    }
+
+  /** Lleva el pago de una compra a la cuenta y el monto nuevos, junto con su egreso automático. */
+  private def actualizarPagoCompra(ingresoId: Int, pago: Option[(Int, BigDecimal)], cuentaNueva: Option[Int], montoNuevo: BigDecimal): Unit =
+    for ((cuentaAnterior, montoAnterior) <- pago; cuentaId <- cuentaNueva if cuentaId != cuentaAnterior || montoNuevo != montoAnterior) {
+      ajustarSaldoCuenta(cuentaAnterior, montoAnterior)
+      ajustarSaldoCuenta(cuentaId, -montoNuevo)
+      egresosDeCompra(ingresoId).filterNot(_.estado.exists(_.equalsIgnoreCase("Anulado"))).foreach { egreso =>
+        ctx.run(query[EgresoRecurso].filter(_.id == lift(egreso.id)).update(_.montoTotal -> lift(Option(montoNuevo))))
+        ctx.run(query[EgresoPecuniario].filter(_.egresoId == lift(egreso.id)).update(_.cuentaOrigenId -> lift(Option(cuentaId))))
+      }
+    }
+
+  private def anularEgresoAutomaticoCompra(ingresoId: Int): Unit =
+    egresosDeCompra(ingresoId).foreach { egreso =>
       ctx.run(query[EgresoRecurso].filter(_.id == lift(egreso.id)).update(_.estado -> lift(Option("Anulado"))))
     }
-  }
 
-  private def abrirConexion(): java.sql.Connection = {
-    val host = sys.env.getOrElse("DATABASE_HOST", "localhost")
-    val port = sys.env.getOrElse("DATABASE_PORT", "5432")
-    val database = sys.env.getOrElse("DATABASE_NAME", "sga_renacer")
-    val user = sys.env.getOrElse("DATABASE_USER", "postgres")
-    val password = sys.env.getOrElse("DATABASE_PASSWORD", "")
-    DriverManager.getConnection(s"jdbc:postgresql://$host:$port/$database", user, password)
-  }
+  private def abrirConexion(): java.sql.Connection = ctx.dataSource.getConnection
 
   private def asegurarColumnasEgresos(): Unit = {
     val conn = abrirConexion()
@@ -635,7 +613,7 @@ class DonacionRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       responsableInternoId = ingreso.responsableInternoId,
       anotaciones = Some(s"Egreso automático por compra ingreso_id=$ingresoId, doc=$numeroDocumento"),
       destinoEntidadId = ingreso.origenEntidadId,
-      propositoEspecifico = Some(s"Compra asociada al ingreso $ingresoId")
+      propositoEspecifico = Some(EgresoDeCompra.proposito(ingresoId))
     )
 
     val egresoId = ctx.run(

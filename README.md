@@ -562,7 +562,11 @@ Registro unificado de egresos (pecuniarios y/o con detalle de ítems).
 | `GET`    | `/api/egresos`                                 | Listar egresos con filtros opcionales            |
 | `GET`    | `/api/egresos/:id`                             | Detalle (cabecera + pecuniario + detalles)       |
 | `PUT`    | `/api/egresos/:id`                             | Actualizar egreso                                |
-| `DELETE` | `/api/egresos/:id`                             | Eliminar egreso (revierte saldo si pecuniario)   |
+| `DELETE` | `/api/egresos/:id`                             | Eliminar egreso (revierte saldo y stock si no estaba anulado) |
+
+Al editar un ingreso se ajusta el saldo de su cuenta; en las compras, también su egreso automático. Ese egreso no se edita, anula ni elimina por separado, y un egreso anulado no se edita.
+
+`docs/revisar-saldos.sql` (solo lectura) lista las cuentas y compras descuadradas. Pruebas: `SaldosIntegrationSpec`, con una base desechable en `SALDOS_TEST_JDBC_URL`.
 
 #### Ejemplo — `POST /api/egresos` (con detalles de ítems)
 
