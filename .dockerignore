@@ -1,0 +1,13 @@
+.git
+.idea
+.bsp
+.DS_Store
+.env
+*.log
+target
+project/target
+project/project
+boletas/*
+personas-fotos/*
+bruno
+docs

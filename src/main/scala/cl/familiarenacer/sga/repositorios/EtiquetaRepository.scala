@@ -2,21 +2,22 @@ package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.modelos.Etiqueta
 import io.getquill._
-import java.sql.DriverManager
+import scala.util.Using
 
 class EtiquetaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   import ctx._
 
-  private def withConnection[A](fn: java.sql.Connection => A): A = {
-    val host = sys.env.getOrElse("DATABASE_HOST", "localhost")
-    val port = sys.env.getOrElse("DATABASE_PORT", "5432")
-    val database = sys.env.getOrElse("DATABASE_NAME", "sga_renacer")
-    val user = sys.env.getOrElse("DATABASE_USER", "postgres")
-    val password = sys.env.getOrElse("DATABASE_PASSWORD", "")
-    val conn = DriverManager.getConnection(s"jdbc:postgresql://$host:$port/$database", user, password)
-    try fn(conn)
-    finally conn.close()
-  }
+  private def withConnection[A](fn: java.sql.Connection => A): A =
+    Using.resource(ctx.dataSource.getConnection)(fn)
+
+  private def leerEtiqueta(rs: java.sql.ResultSet): Etiqueta = Etiqueta(
+    id = rs.getInt("id"),
+    nombre = rs.getString("nombre"),
+    slug = rs.getString("slug"),
+    descripcion = Option(rs.getString("descripcion")),
+    color = Option(rs.getString("color")),
+    activa = rs.getBoolean("activa")
+  )
 
   def asegurarEsquemaEtiquetas(): Unit = withConnection { conn =>
     val statement = conn.createStatement()
@@ -84,16 +85,7 @@ class EtiquetaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       ps.setInt(1, entidadId)
       val rs = ps.executeQuery()
       val buffer = scala.collection.mutable.ListBuffer.empty[Etiqueta]
-      while (rs.next()) {
-        buffer += Etiqueta(
-          id = rs.getInt("id"),
-          nombre = rs.getString("nombre"),
-          slug = rs.getString("slug"),
-          descripcion = Option(rs.getString("descripcion")),
-          color = Option(rs.getString("color")),
-          activa = rs.getBoolean("activa")
-        )
-      }
+      while (rs.next()) buffer += leerEtiqueta(rs)
       buffer.toList
     } finally ps.close()
   }
@@ -112,18 +104,8 @@ class EtiquetaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     try {
       val rs = ps.executeQuery()
       val map = scala.collection.mutable.Map.empty[Int, scala.collection.mutable.ListBuffer[Etiqueta]]
-      while (rs.next()) {
-        val entidadId = rs.getInt("entidad_id")
-        val etiqueta = Etiqueta(
-          id = rs.getInt("id"),
-          nombre = rs.getString("nombre"),
-          slug = rs.getString("slug"),
-          descripcion = Option(rs.getString("descripcion")),
-          color = Option(rs.getString("color")),
-          activa = rs.getBoolean("activa")
-        )
-        map.getOrElseUpdate(entidadId, scala.collection.mutable.ListBuffer.empty) += etiqueta
-      }
+      while (rs.next())
+        map.getOrElseUpdate(rs.getInt("entidad_id"), scala.collection.mutable.ListBuffer.empty) += leerEtiqueta(rs)
       map.view.mapValues(_.toList).toMap
     } finally ps.close()
   }

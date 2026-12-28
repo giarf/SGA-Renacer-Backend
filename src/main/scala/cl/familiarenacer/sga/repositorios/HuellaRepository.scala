@@ -82,8 +82,6 @@ class HuellaRepository(openConnection: () => Connection = () => DB.ctx.dataSourc
     }
   }
 
-  def tomasDe(huellaId: Int): List[TomaGuardada] = tomas().filter(_.huellaId == huellaId)
-
   def huellas(): List[(Int, Int)] = connection { c => query(c, "SELECT id, persona_id FROM persona_huella ORDER BY id")(rs => (rs.getInt(1), rs.getInt(2))) }
 
   def persona(huellaId: Int): Option[PersonaIdentificada] = connection { c =>

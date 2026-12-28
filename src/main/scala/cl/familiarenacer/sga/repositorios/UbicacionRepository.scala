@@ -1,21 +1,12 @@
 package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.modelos.{Comuna, Region}
-import java.sql.DriverManager
+import java.sql.Connection
 import scala.io.Source
 import scala.util.Using
 
-class UbicacionRepository {
-  private def withConnection[A](fn: java.sql.Connection => A): A = {
-    val host = sys.env.getOrElse("DATABASE_HOST", "localhost")
-    val port = sys.env.getOrElse("DATABASE_PORT", "5432")
-    val database = sys.env.getOrElse("DATABASE_NAME", "sga_renacer")
-    val user = sys.env.getOrElse("DATABASE_USER", "postgres")
-    val password = sys.env.getOrElse("DATABASE_PASSWORD", "")
-    val conn = DriverManager.getConnection(s"jdbc:postgresql://$host:$port/$database", user, password)
-    try fn(conn)
-    finally conn.close()
-  }
+class UbicacionRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
+  private def withConnection[A](fn: Connection => A): A = Using.resource(openConnection())(fn)
 
   def asegurarEsquemaUbicaciones(): Unit = withConnection { conn =>
     val statement = conn.createStatement()

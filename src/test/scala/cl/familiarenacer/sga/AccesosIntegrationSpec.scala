@@ -71,7 +71,7 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     accesos.asegurarEsquema()
     val auditoria = new AuditoriaRepository(ctx)
     auditoria.asegurarEsquema()
-    // Estos dos repositorios abren su propia conexión con DATABASE_*, que los tests no usan.
+    // Sin sus tablas en este esquema: se reemplazan las consultas que usan las rutas probadas.
     private val etiquetas = new EtiquetaRepository(null) { override def todasLasEtiquetasAgrupadas() = Map.empty }
     private val familias = new FamiliaRepository(null) {
       override def familiasDePersona(id: Int) = List(FamiliaDePersona(1, "Pérez", List(IntegranteFamilia(id, "Ana Pérez", Some("Madre")))))

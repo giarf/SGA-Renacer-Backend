@@ -75,12 +75,6 @@ class IngresosRoutes(
     } yield RegistrarCompraRequest(ingreso, compra, detalles.orElse(items).getOrElse(Nil))
   }
 
-  case class RegistrarPecuniarioRequest(
-    ingreso: IngresoRecurso,
-    pecuniario: IngresoPecuniario
-  )
-  implicit val registrarPecuniarioFormat: OFormat[RegistrarPecuniarioRequest] = Json.format[RegistrarPecuniarioRequest]
-
   case class RegistrarSubvencionRequest(
     ingreso: IngresoRecurso,
     subvencion: IngresoSubvencion,
@@ -303,11 +297,12 @@ class IngresosRoutes(
   @cask.get("/api/ingresos/compras")
   def listarCompras() = {
     try {
+      val conBoleta = idsConBoletaCompra()
       val compras = donacionRepo
         .listarIngresosConTipo()
         .filter(_.tipo == "Compra")
         .map { compra =>
-          val boletaOpt = buscarBoletaCompra(compra.id)
+          val boletaEndpoint = Option.when(conBoleta.contains(compra.id))(s"/api/ingresos/compra/boleta/${compra.id}")
           Json.obj(
             "id" -> compra.id,
             "tipo" -> compra.tipo,
@@ -315,9 +310,9 @@ class IngresosRoutes(
             "montoTotal" -> compra.montoTotal,
             "estado" -> compra.estado,
             "descripcion" -> compra.descripcion,
-            "tieneBoleta" -> boletaOpt.isDefined,
-            "boletaEndpoint" -> boletaOpt.map(_ => s"/api/ingresos/compra/boleta/${compra.id}"),
-            "boletaDownloadEndpoint" -> boletaOpt.map(_ => s"/api/ingresos/compra/boleta/${compra.id}/download")
+            "tieneBoleta" -> boletaEndpoint.isDefined,
+            "boletaEndpoint" -> boletaEndpoint,
+            "boletaDownloadEndpoint" -> boletaEndpoint.map(endpoint => s"$endpoint/download")
           )
         }
 
@@ -519,12 +514,30 @@ class IngresosRoutes(
 
   private val boletasDir: Path = Paths.get(sys.env.getOrElse("BOLETAS_DIR", "boletas"))
 
+  private val nombreBoletaCompra = """(?s)boleta_compra_([1-9][0-9]*)(?:\..*)?""".r
+
   private def respondRawJson(data: JsValue, statusCode: Int): cask.model.Response.Raw = {
     cask.Response(
       data = data.toString(),
       statusCode = statusCode,
       headers = Seq("Content-Type" -> "application/json") ++ corsHeaders
     )
+  }
+
+  private def idsConBoletaCompra(): Set[Int] = {
+    if (!Files.isDirectory(boletasDir)) return Set.empty
+
+    val stream = Files.list(boletasDir)
+    try {
+      stream.iterator().asScala
+        .filter(path => Files.isRegularFile(path))
+        .map(_.getFileName.toString)
+        .collect { case nombreBoletaCompra(id) => id.toIntOption }
+        .flatten
+        .toSet
+    } finally {
+      stream.close()
+    }
   }
 
   private def buscarBoletaCompra(ingresoId: Int): Option[Path] = {

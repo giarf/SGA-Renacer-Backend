@@ -88,7 +88,6 @@ class SearchIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
       for (q <- Seq("Val", "VAL", "Valeria Robles", "robles val"))
         assert(ids(q, Some(tipo)) == Set(5), s"$tipo: $q")
       assert(new EntidadRepository(db).listarEntidadesUnificadas(Some(tipo)).map(_.id).toSet == Set(1, 2, 3, 5))
-      assert(new EntidadRepository(db).listarPersonas(Some(tipo)).map(_.entidadId).toSet == Set(1, 2, 3, 5))
     }
     assert(ids("Val", Some("Institucion")).isEmpty)
   }

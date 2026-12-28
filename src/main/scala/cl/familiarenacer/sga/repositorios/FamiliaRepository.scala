@@ -1,8 +1,8 @@
 package cl.familiarenacer.sga.repositorios
 
-import cl.familiarenacer.sga.modelos.{Familia, Beneficiario, FamiliaDePersona, FamiliaMiembroDetalle, IntegranteFamilia}
+import cl.familiarenacer.sga.modelos.{Familia, FamiliaDePersona, FamiliaMiembroDetalle, IntegranteFamilia}
 import io.getquill._
-import java.sql.DriverManager
+import scala.util.Using
 
 /**
  * Repositorio para manejar la persistencia de Familias y sus miembros.
@@ -12,16 +12,8 @@ import java.sql.DriverManager
 class FamiliaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   import ctx._
 
-  private def withConnection[A](fn: java.sql.Connection => A): A = {
-    val host = sys.env.getOrElse("DATABASE_HOST", "localhost")
-    val port = sys.env.getOrElse("DATABASE_PORT", "5432")
-    val database = sys.env.getOrElse("DATABASE_NAME", "sga_renacer")
-    val user = sys.env.getOrElse("DATABASE_USER", "postgres")
-    val password = sys.env.getOrElse("DATABASE_PASSWORD", "")
-    val conn = DriverManager.getConnection(s"jdbc:postgresql://$host:$port/$database", user, password)
-    try fn(conn)
-    finally conn.close()
-  }
+  private def withConnection[A](fn: java.sql.Connection => A): A =
+    Using.resource(ctx.dataSource.getConnection)(fn)
 
   def asegurarEsquemaFamilias(): Unit = withConnection { conn =>
     val statement = conn.createStatement()
@@ -102,15 +94,6 @@ class FamiliaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     ctx.run(
       query[Familia].filter(_.id == lift(id)).delete
     ) > 0
-  }
-
-  /**
-   * Obtiene todos los beneficiarios que pertenecen a una familia.
-   */
-  def obtenerMiembrosFamilia(familiaId: Int): List[Beneficiario] = {
-    ctx.run(
-      query[Beneficiario].filter(_.familiaId.contains(lift(familiaId)))
-    )
   }
 
   def obtenerMiembrosDetalle(familiaId: Int): List[FamiliaMiembroDetalle] = withConnection { conn =>
@@ -198,19 +181,6 @@ class FamiliaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       ps.setInt(4, personaId)
       ps.executeUpdate().toLong
     } finally ps.close()
-  }
-
-  /**
-   * Agrega un miembro (beneficiario) a una familia.
-   * Actualiza el familiaId del beneficiario.
-   */
-  def agregarMiembro(familiaId: Int, personaId: Int): Long = {
-    agregarMiembroDetalle(familiaId, personaId, None, None)
-    ctx.run(
-      query[Beneficiario]
-        .filter(_.personaId == lift(personaId))
-        .update(_.familiaId -> lift(Option(familiaId)))
-    )
   }
 
   /**

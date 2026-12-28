@@ -48,13 +48,6 @@ case class Familia(
   justificacionVulnerabilidad: Option[String] = None
 )
 
-case class FamiliaMiembro(
-  familiaId: Int,
-  personaId: Int,
-  rolFamiliar: Option[String] = None,
-  observaciones: Option[String] = None
-)
-
 case class FamiliaMiembroDetalle(
   id: Int,
   personaId: Int,
@@ -79,11 +72,6 @@ case class Etiqueta(
   descripcion: Option[String] = None,
   color: Option[String] = None,
   activa: Boolean = true
-)
-
-case class EntidadEtiqueta(
-  entidadId: Int,
-  etiquetaId: Int
 )
 
 case class Region(

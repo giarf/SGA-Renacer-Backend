@@ -2,7 +2,7 @@ package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.modelos.{Entidad, EntidadResumen, Institucion, PersonaNatural}
 import io.getquill._
-import java.sql.DriverManager
+import scala.util.Using
 
 /**
  * Repositorio para manejar la persistencia de Entidades y Personas.
@@ -44,23 +44,13 @@ class EntidadRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     }
   }
 
-  def asegurarColumnasFotosPersonas(): Unit = {
-    val host = sys.env.getOrElse("DATABASE_HOST", "localhost")
-    val port = sys.env.getOrElse("DATABASE_PORT", "5432")
-    val database = sys.env.getOrElse("DATABASE_NAME", "sga_renacer")
-    val user = sys.env.getOrElse("DATABASE_USER", "postgres")
-    val password = sys.env.getOrElse("DATABASE_PASSWORD", "")
-    val conn = DriverManager.getConnection(s"jdbc:postgresql://$host:$port/$database", user, password)
-    try {
-      val statement = conn.createStatement()
-      try {
+  def asegurarColumnasFotosPersonas(): Unit =
+    Using.resource(ctx.dataSource.getConnection) { conn =>
+      Using.resource(conn.createStatement()) { statement =>
         statement.execute("ALTER TABLE persona_natural ADD COLUMN IF NOT EXISTS foto_url TEXT")
         statement.execute("ALTER TABLE entidad ADD COLUMN IF NOT EXISTS region TEXT")
-      } finally statement.close()
-    } finally {
-      conn.close()
+      }
     }
-  }
 
   def actualizarFotoPersona(entidadId: Int, fotoUrl: Option[String]): Long = {
     ctx.run(
@@ -68,22 +58,6 @@ class EntidadRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
         .filter(_.entidadId == lift(entidadId))
         .update(_.fotoUrl -> lift(fotoUrl))
     )
-  }
-
-  /**
-   * Busca una Persona Natural por su RUT.
-   * Realiza un JOIN implícito entre PersonaNatural y Entidad para filtrar por el RUT de la entidad base.
-   *
-   * @param rut El RUT a buscar.
-   * @return Un Option con la PersonaNatural si es encontrada, o None.
-   */
-  def buscarPorRut(rut: String): Option[PersonaNatural] = {
-    ctx.run(
-      for {
-        p <- query[PersonaNatural]
-        e <- query[Entidad] if p.entidadId == e.id && e.rut == lift(Option(rut))
-      } yield p
-    ).headOption
   }
 
   /**
@@ -165,23 +139,6 @@ class EntidadRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       query[Entidad]
         .join(query[PersonaNatural])
         .on(_.id == _.entidadId)
-    }
-    ctx.run(q)
-  }
-
-  /**
-   * Lista todas las personas naturales registradas en el sistema.
-   * Mantenemos este método por compatibilidad, aunque se recomienda usar listarEntidadesUnificadas.
-   */
-  def listarPersonas(tipoFiltro: Option[String] = None): List[PersonaNatural] = {
-    val esPersona = tipoFiltro.exists(_.trim.equalsIgnoreCase("PersonaNatural"))
-    val q = quote {
-      query[PersonaNatural]
-        .join(query[Entidad]).on(_.entidadId == _.id)
-        .filter { case (p, e) =>
-           lift(esPersona) || lift(tipoFiltro).forall(tf => e.tipoEntidad.contains(tf))
-        }
-        .map(_._1) // Solo nos interesan los datos de la persona
     }
     ctx.run(q)
   }
@@ -298,32 +255,6 @@ class EntidadRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
         ctx.run(q).map { case (id, ident, nombre) =>
           EntidadResumen(id, ident, nombre)
         }
-    }
-  }
-
-  /**
-   * Actualiza los datos de una Persona Natural y su Entidad base.
-   * La operación es transaccional: si falla una actualización, se hace rollback de todo.
-   * Se utiliza updateValue para reemplazar el registro completo, por lo que se deben proveer todos los datos.
-   *
-   * @param entidad Objeto Entidad con los datos actualizados (debe tener el ID correcto).
-   * @param persona Objeto PersonaNatural con los datos actualizados.
-   */
-  def actualizarPersona(entidad: Entidad, persona: PersonaNatural): Unit = {
-    ctx.transaction {
-      // 1. Actualizar tabla Entidad
-      ctx.run(
-        query[Entidad]
-          .filter(_.id == lift(entidad.id))
-          .updateValue(lift(entidad.copy(tipoEntidad = Some("PersonaNatural"))))
-      )
-
-      // 2. Actualizar tabla PersonaNatural
-      ctx.run(
-        query[PersonaNatural]
-          .filter(_.entidadId == lift(persona.entidadId))
-          .updateValue(lift(persona))
-      )
     }
   }
 
