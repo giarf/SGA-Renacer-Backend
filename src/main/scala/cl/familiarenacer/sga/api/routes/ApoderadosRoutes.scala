@@ -24,12 +24,6 @@ class ApoderadosRoutes(repo: ApoderadoRepository)(implicit cc: castor.Context, l
       JsObject(vinculo.fields.filter { case (k, _) => Set("personaId", "apoderadoId", "nombreCompleto", "rut", "parentesco")(k) }) ++
         Json.obj("observaciones" -> (if (porConfirmar) "Pendiente de confirmar" else ""))
     }
-  @cask.options("/api/personas/:id/apoderados")
-  def opciones(id: Int) = corsOptions()
-  @cask.options("/api/personas/:id/personas-a-cargo")
-  def opcionesCargo(id: Int) = corsOptions()
-  @cask.options("/api/personas/:id/apoderados/:apoderadoId")
-  def opcionesVinculo(id: Int, apoderadoId: Int) = corsOptions()
   @cask.get("/api/personas/:id/apoderados")
   def listar(id: Int) = handle { respond(Json.toJson(repo.listar(id).map(visible))) }
   @cask.get("/api/personas/:id/personas-a-cargo")

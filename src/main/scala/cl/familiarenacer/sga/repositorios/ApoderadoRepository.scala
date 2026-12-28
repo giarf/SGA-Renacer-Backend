@@ -1,30 +1,12 @@
 package cl.familiarenacer.sga.repositorios
 
+import cl.familiarenacer.sga.repositorios.Jdbc.{execute, query}
 import java.sql.{Connection, ResultSet}
 import play.api.libs.json._
-import scala.util.Using
 
 case class ApoderadoError(status: Int, mensaje: String) extends RuntimeException(mensaje)
 
-class ApoderadoRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
-  private def transaction[A](f: Connection => A): A = Using.resource(openConnection()) { c =>
-    c.setAutoCommit(false)
-    try { val result = f(c); c.commit(); result }
-    catch { case e: Exception => c.rollback(); throw e }
-  }
-  private def query[A](c: Connection, sql: String, args: Any*)(read: ResultSet => A): List[A] =
-    Using.resource(c.prepareStatement(sql)) { ps =>
-      args.zipWithIndex.foreach { case (arg, i) => ps.setObject(i + 1, arg) }
-      Using.resource(ps.executeQuery()) { rs =>
-        val result = scala.collection.mutable.ListBuffer.empty[A]
-        while (rs.next()) result += read(rs)
-        result.toList
-      }
-    }
-  private def execute(c: Connection, sql: String, args: Any*): Int = Using.resource(c.prepareStatement(sql)) { ps =>
-    args.zipWithIndex.foreach { case (arg, i) => ps.setObject(i + 1, arg) }
-    ps.executeUpdate()
-  }
+class ApoderadoRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) extends RepositorioJdbc(openConnection) {
   private def requirePersona(c: Connection, id: Int): Unit = {
     if (query(c, "SELECT entidad_id FROM persona_natural WHERE entidad_id = ? FOR UPDATE", id)(_.getInt(1)).isEmpty)
       throw ApoderadoError(404, "La persona no existe.")

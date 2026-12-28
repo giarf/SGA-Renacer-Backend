@@ -2,13 +2,9 @@ package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.modelos.{Comuna, Region}
 import java.sql.Connection
-import scala.io.Source
-import scala.util.Using
 
-class UbicacionRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
-  private def withConnection[A](fn: Connection => A): A = Using.resource(openConnection())(fn)
-
-  def asegurarEsquemaUbicaciones(): Unit = withConnection { conn =>
+class UbicacionRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) extends RepositorioJdbc(openConnection) {
+  def asegurarEsquemaUbicaciones(): Unit = connection { conn =>
     val statement = conn.createStatement()
     try {
       statement.execute(
@@ -33,40 +29,18 @@ class UbicacionRepository(openConnection: () => Connection = () => DB.ctx.dataSo
     } finally statement.close()
   }
 
-  def listarRegiones(): List[Region] = withConnection { conn =>
-    val ps = conn.prepareStatement("SELECT id, trim(nombre) AS nombre FROM region ORDER BY id")
-    try {
-      val rs = ps.executeQuery()
-      val buffer = scala.collection.mutable.ListBuffer.empty[Region]
-      while (rs.next()) {
-        buffer += Region(rs.getInt("id"), rs.getString("nombre"))
-      }
-      buffer.toList
-    } finally ps.close()
+  def listarRegiones(): List[Region] = connection { c =>
+    Jdbc.query(c, "SELECT id, trim(nombre) AS nombre FROM region ORDER BY id")(rs => Region(rs.getInt("id"), rs.getString("nombre")))
   }
 
-  def listarComunas(regionId: Option[Int]): List[Comuna] = withConnection { conn =>
-    val sql = regionId match {
-      case Some(_) => "SELECT id, region_id, trim(nombre) AS nombre FROM comuna WHERE region_id = ? ORDER BY nombre"
-      case None => "SELECT id, region_id, trim(nombre) AS nombre FROM comuna ORDER BY nombre"
-    }
-    val ps = conn.prepareStatement(sql)
-    try {
-      regionId.foreach(ps.setInt(1, _))
-      val rs = ps.executeQuery()
-      val buffer = scala.collection.mutable.ListBuffer.empty[Comuna]
-      while (rs.next()) {
-        buffer += Comuna(rs.getInt("id"), rs.getInt("region_id"), rs.getString("nombre"))
-      }
-      buffer.toList
-    } finally ps.close()
+  def listarComunas(regionId: Option[Int]): List[Comuna] = connection { c =>
+    val filtro = if (regionId.isEmpty) "" else "WHERE region_id = ?"
+    Jdbc.query(c, s"SELECT id, region_id, trim(nombre) AS nombre FROM comuna $filtro ORDER BY nombre", regionId.toSeq: _*)(rs =>
+      Comuna(rs.getInt("id"), rs.getInt("region_id"), rs.getString("nombre")))
   }
 
   private def seedUbicaciones(statement: java.sql.Statement): Unit = {
-    val stream = Option(getClass.getClassLoader.getResourceAsStream("region-comuna.sql"))
-      .getOrElse(throw new IllegalStateException("No se encontró region-comuna.sql"))
-    val sql = Using.resource(Source.fromInputStream(stream, "UTF-8"))(_.mkString)
-    sql.split(";")
+    Jdbc.recurso("region-comuna.sql").split(";")
       .map(_.trim)
       .filter(_.nonEmpty)
       .map(sanitizeInsert)

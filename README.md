@@ -334,7 +334,6 @@ Registro tipificado de ingresos (donaciones, compras, subvenciones).
 | `POST`   | `/api/ingresos/pecuniario`        | Ingreso pecuniario independiente |
 | `POST`   | `/api/ingresos/subvencion`        | Subvención                       |
 | `GET`    | `/api/ingresos/:id`               | Obtener ingreso por ID           |
-| `DELETE` | `/api/ingresos/:id`               | Eliminar ingreso                 |
 
 #### Ejemplo — `POST /api/ingresos/donacion`
 
@@ -920,7 +919,7 @@ curl "http://localhost:8080/api/entidades/existe-rut?rut=12.345.678-9"
 
 ### CORS
 
-Configurado para `http://localhost:5173`. Todos los endpoints mutables incluyen handlers `OPTIONS` para requests preflight.
+Configurado para `http://localhost:5173`. `ServidorSga` responde el preflight `OPTIONS` de todas las rutas publicadas; las rutas no lo declaran.
 
 ### Búsqueda Avanzada
 

@@ -28,19 +28,6 @@ class HuellasRoutes(repo: HuellaRepository, huellero: Huellero, matcher: HuellaM
 
   private def ms(desde: Long): Long = (System.nanoTime() - desde) / 1000000
 
-  @cask.options("/api/huellero/estado")
-  def estadoOptions() = corsOptions()
-  @cask.options("/api/huellero/identificar")
-  def identificarOptions() = corsOptions()
-  @cask.options("/api/huellero/regenerar")
-  def regenerarOptions() = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId/huella")
-  def asistenciaHuellaOptions(eventoId: Int) = corsOptions()
-  @cask.options("/api/personas/:id/huellas")
-  def huellasOptions(id: Int) = corsOptions()
-  @cask.options("/api/personas/:id/huellas/:huellaId")
-  def huellaOptions(id: Int, huellaId: Int) = corsOptions()
-
   /** Siempre 200: el frontend muestra el indicador verde o rojo según conectado. */
   @cask.get("/api/huellero/estado")
   def estado() = safely {

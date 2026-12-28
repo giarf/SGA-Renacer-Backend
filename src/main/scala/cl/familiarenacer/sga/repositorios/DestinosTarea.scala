@@ -102,7 +102,7 @@ object DestinosTarea {
 
   def buscar(c: Connection, tipo: Tipo, texto: String, actor: UsuarioSesion): List[DestinoTarea] = {
     val (filtro, args) = alcance(c, tipo, "id", actor)
-    TareaRepository.query(c,
+    Jdbc.query(c,
       s"SELECT * FROM (${seleccionar(tipo)}) AS destino WHERE (strpos(lower(nombre), lower(?)) > 0 OR id::text = ? OR ? = '')$filtro ORDER BY id DESC LIMIT 30",
       (Seq(texto, texto, texto) ++ args): _*)(rs => DestinoTarea(rs.getInt(1), rs.getString(2), rs.getString(3)))
   }
@@ -114,7 +114,7 @@ object DestinosTarea {
       if (ids.isEmpty) Nil
       else {
         val (filtro, args) = alcance(c, tipo, tipo.id, actor)
-        TareaRepository.query(c, s"${seleccionar(tipo)} WHERE ${tipo.id} = ANY(?)$filtro ORDER BY ${tipo.id}${if (bloquear) " FOR KEY SHARE" else ""}",
+        Jdbc.query(c, s"${seleccionar(tipo)} WHERE ${tipo.id} = ANY(?)$filtro ORDER BY ${tipo.id}${if (bloquear) " FOR KEY SHARE" else ""}",
           (c.createArrayOf("integer", ids.toArray.map(Int.box)) +: args): _*) { rs =>
           VinculoTarea(tipo.clave, rs.getInt(1)) -> DestinoTarea(rs.getInt(1), rs.getString(2), rs.getString(3))
         }
@@ -161,7 +161,7 @@ object DestinosTarea {
       }
       val solicitudes = vinculos.filter(_.tipo == "solicitud").map(_.id).toSet
       if (solicitudes.nonEmpty) {
-        val propias = TareaRepository.query(c, solicitudesPropias, responsable.email)(_.getInt(1)).toSet
+        val propias = Jdbc.query(c, solicitudesPropias, responsable.email)(_.getInt(1)).toSet
         if (!solicitudes.subsetOf(propias)) throw TareaError(400, "El responsable no tiene acceso a esa solicitud.")
       }
     }

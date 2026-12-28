@@ -267,6 +267,25 @@ class SaldosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     ))
   }
 
+  test("la boleta de una compra se sube, se lista y se descarga") {
+    val (c, i) = (cuenta(), item())
+    val id = comprar(c, i, 1, 1000)
+    val sinBoleta = comprar(c, i, 1, 1000)
+    val dir = java.nio.file.Files.createTempDirectory("boletas-test")
+    ServidorDePrueba.conRutas(implicit cc => implicit log => new cl.familiarenacer.sga.api.routes.IngresosRoutes(ingresos, null, dir)) { http =>
+      def subir(compra: Any) = http.formulario("/api/ingresos/compra/boleta", Seq("boletaCompraId" -> compra.toString), Some(("boleta", "Boleta.PDF", "contenido")))
+      assert(http.enviar("GET", s"/api/ingresos/compra/boleta/$id").statusCode() == 404)
+      assert(subir("x").statusCode() == 400 && subir(0).statusCode() == 400 && subir(999999).statusCode() == 404)
+      assert(http.enviar("POST", "/api/ingresos/compra/boleta", "{}").statusCode() == 400)
+      assert(subir(id).statusCode() == 201 && java.nio.file.Files.exists(dir.resolve(s"boleta_compra_$id.pdf")))
+      val descarga = http.enviar("GET", s"/api/ingresos/compra/boleta/$id/download")
+      assert(descarga.statusCode() == 200 && descarga.body() == "contenido")
+      val compras = play.api.libs.json.Json.parse(http.enviar("GET", "/api/ingresos/compras").body()).as[Seq[play.api.libs.json.JsObject]]
+      def tiene(compra: Int) = compras.find(j => (j \ "id").as[Int] == compra).map(j => (j \ "tieneBoleta").as[Boolean])
+      assert(tiene(id).contains(true) && tiene(sinBoleta).contains(false))
+    }
+  }
+
   test("la consulta de revisión solo muestra las cuentas descuadradas") {
     ejecutar("""TRUNCATE cuenta_financiera, ingreso_recurso, ingreso_pecuniario, ingreso_compra, ingreso_donacion,
       detalle_ingreso_recurso, egreso_recurso, egreso_pecuniario, detalle_egreso_recurso""")

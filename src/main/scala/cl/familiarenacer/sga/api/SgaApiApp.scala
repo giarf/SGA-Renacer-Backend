@@ -7,7 +7,7 @@ import cl.familiarenacer.sga.repositorios._
  * Servidor Web API REST para SGA Renacer.
  * Delega todas las rutas a módulos especializados bajo api/routes/.
  */
-object SgaApiApp extends cask.Main {
+object SgaApiApp extends ServidorSga {
 
   override def host = sys.env.getOrElse("SGA_API_HOST", "0.0.0.0")
   override def port = sys.env.get("SGA_API_PORT").map(_.toInt).getOrElse(8080)

@@ -107,32 +107,23 @@ class FamiliaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       WHERE fm.familia_id = ?
       ORDER BY CASE WHEN fm.rol_familiar = 'Jefe/a de hogar' THEN 0 ELSE 1 END, p.nombres, p.apellidos
       """
-    val ps = conn.prepareStatement(sql)
-    try {
-      ps.setInt(1, familiaId)
-      val rs = ps.executeQuery()
-      val buffer = scala.collection.mutable.ListBuffer.empty[FamiliaMiembroDetalle]
-      while (rs.next()) {
-        buffer += FamiliaMiembroDetalle(
-          id = rs.getInt("id"),
-          personaId = rs.getInt("entidad_id"),
-          nombres = rs.getString("nombres"),
-          apellidos = Option(rs.getString("apellidos")),
-          rut = Option(rs.getString("rut")),
-          correo = Option(rs.getString("correo")),
-          telefono = Option(rs.getString("telefono")),
-          fotoUrl = Option(rs.getString("foto_url")),
-          rolFamiliar = Option(rs.getString("rol_familiar")),
-          observaciones = Option(rs.getString("observaciones"))
-        )
-      }
-      buffer.toList
-    } finally ps.close()
+    Jdbc.query(conn, sql, familiaId)(rs => FamiliaMiembroDetalle(
+      id = rs.getInt("id"),
+      personaId = rs.getInt("entidad_id"),
+      nombres = rs.getString("nombres"),
+      apellidos = Option(rs.getString("apellidos")),
+      rut = Option(rs.getString("rut")),
+      correo = Option(rs.getString("correo")),
+      telefono = Option(rs.getString("telefono")),
+      fotoUrl = Option(rs.getString("foto_url")),
+      rolFamiliar = Option(rs.getString("rol_familiar")),
+      observaciones = Option(rs.getString("observaciones"))
+    ))
   }
 
   /** Familias a las que pertenece una persona, cada una con todos sus integrantes. */
   def familiasDePersona(personaId: Int): List[FamiliaDePersona] = withConnection { conn =>
-    val ps = conn.prepareStatement(
+    val filas = Jdbc.query(conn,
       """
       SELECT f.id, coalesce(f.nombre_familia, '') AS nombre_familia, p.entidad_id,
              trim(trim(p.nombres) || ' ' || trim(coalesce(p.apellidos, ''))) AS nombre, fm.rol_familiar
@@ -142,64 +133,34 @@ class FamiliaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       JOIN persona_natural p ON p.entidad_id = fm.persona_id
       WHERE propia.persona_id = ?
       ORDER BY f.id, p.nombres, p.apellidos
-      """
-    )
-    try {
-      ps.setInt(1, personaId)
-      val rs = ps.executeQuery()
-      val filas = scala.collection.mutable.ListBuffer.empty[(Int, String, IntegranteFamilia)]
-      while (rs.next()) filas += ((rs.getInt("id"), rs.getString("nombre_familia"),
+      """, personaId)(rs =>
+      (rs.getInt("id"), rs.getString("nombre_familia"),
         IntegranteFamilia(rs.getInt("entidad_id"), rs.getString("nombre"), Option(rs.getString("rol_familiar")).filter(_.nonEmpty))))
-      filas.toList.groupBy(_._1).toList.sortBy(_._1).map { case (id, fs) => FamiliaDePersona(id, fs.head._2, fs.map(_._3)) }
-    } finally ps.close()
+    filas.groupBy(_._1).toList.sortBy(_._1).map { case (id, fs) => FamiliaDePersona(id, fs.head._2, fs.map(_._3)) }
   }
 
   def agregarMiembroDetalle(familiaId: Int, personaId: Int, rolFamiliar: Option[String], observaciones: Option[String]): Long = withConnection { conn =>
-    val ps = conn.prepareStatement(
+    Jdbc.execute(conn,
       """
       INSERT INTO familia_miembro (familia_id, persona_id, rol_familiar, observaciones)
       VALUES (?, ?, ?, ?)
       ON CONFLICT (familia_id, persona_id)
       DO UPDATE SET rol_familiar = EXCLUDED.rol_familiar, observaciones = EXCLUDED.observaciones
-      """
-    )
-    try {
-      ps.setInt(1, familiaId)
-      ps.setInt(2, personaId)
-      rolFamiliar.fold(ps.setNull(3, java.sql.Types.VARCHAR))(ps.setString(3, _))
-      observaciones.fold(ps.setNull(4, java.sql.Types.VARCHAR))(ps.setString(4, _))
-      ps.executeUpdate().toLong
-    } finally ps.close()
+      """, familiaId, personaId, rolFamiliar.orNull, observaciones.orNull).toLong
   }
 
   def actualizarMiembroDetalle(familiaId: Int, personaId: Int, rolFamiliar: Option[String], observaciones: Option[String]): Long = withConnection { conn =>
-    val ps = conn.prepareStatement("UPDATE familia_miembro SET rol_familiar = ?, observaciones = ? WHERE familia_id = ? AND persona_id = ?")
-    try {
-      rolFamiliar.fold(ps.setNull(1, java.sql.Types.VARCHAR))(ps.setString(1, _))
-      observaciones.fold(ps.setNull(2, java.sql.Types.VARCHAR))(ps.setString(2, _))
-      ps.setInt(3, familiaId)
-      ps.setInt(4, personaId)
-      ps.executeUpdate().toLong
-    } finally ps.close()
+    Jdbc.execute(conn, "UPDATE familia_miembro SET rol_familiar = ?, observaciones = ? WHERE familia_id = ? AND persona_id = ?",
+      rolFamiliar.orNull, observaciones.orNull, familiaId, personaId).toLong
   }
 
   /**
    * Quita un miembro de una familia.
    * Establece el familiaId del beneficiario como None.
    */
-  def quitarMiembro(familiaId: Int, personaId: Int): Boolean = {
-    withConnection { conn =>
-      conn.setAutoCommit(false)
-      try {
-        val ps = conn.prepareStatement("DELETE FROM familia_miembro WHERE familia_id = ? AND persona_id = ?")
-        val removed = try {
-          ps.setInt(1, familiaId); ps.setInt(2, personaId); ps.executeUpdate()
-        } finally ps.close()
-        val legacy = conn.prepareStatement("UPDATE beneficiario SET familia_id = NULL WHERE persona_id = ? AND familia_id = ?")
-        try { legacy.setInt(1, personaId); legacy.setInt(2, familiaId); legacy.executeUpdate() } finally legacy.close()
-        conn.commit()
-        removed > 0
-      } catch { case e: Exception => conn.rollback(); throw e }
-    }
-  }
+  def quitarMiembro(familiaId: Int, personaId: Int): Boolean = withConnection(Jdbc.transaction(_) { conn =>
+    val quitados = Jdbc.execute(conn, "DELETE FROM familia_miembro WHERE familia_id = ? AND persona_id = ?", familiaId, personaId)
+    Jdbc.execute(conn, "UPDATE beneficiario SET familia_id = NULL WHERE persona_id = ? AND familia_id = ?", personaId, familiaId)
+    quitados > 0
+  })
 }

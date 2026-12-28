@@ -3,21 +3,13 @@ package cl.familiarenacer.sga.api
 import cl.familiarenacer.sga.modelos._
 import play.api.libs.json._
 import play.api.libs.functional.syntax._
+import scala.util.control.NonFatal
 
 /**
  * Trait compartido por todas las rutas del API.
- * Provee headers CORS, helper de respuesta JSON, y formatters implícitos.
+ * Provee respuestas JSON con CORS, manejo de errores y formatters implícitos.
  */
 trait ApiSupport {
-
-  // CORS Headers
-  val corsHeaders: Seq[(String, String)] = Seq(
-    "Access-Control-Allow-Origin" -> "https://sga.familiarenacer.cl",
-    "Access-Control-Allow-Credentials" -> "true",
-    "Access-Control-Allow-Methods" -> "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers" -> "Content-Type, Authorization, X-Requested-With, Accept, Origin",
-    "Access-Control-Max-Age" -> "86400"
-  )
 
   /**
    * Genera una respuesta JSON estandarizada con headers de CORS.
@@ -26,13 +18,31 @@ trait ApiSupport {
     cask.Response(
       data = data.toString(),
       statusCode = statusCode,
-      headers = Seq("Content-Type" -> "application/json") ++ corsHeaders
+      headers = Seq("Content-Type" -> "application/json") ++ Cors.headers
     )
   }
 
-  def corsOptions(): cask.Response[String] = {
-    cask.Response(data = "", statusCode = 204, headers = corsHeaders)
-  }
+  /** Traduce los errores conocidos a su código HTTP; `propios` agrega o reemplaza los de una ruta. */
+  private def respuestaError(propios: PartialFunction[Throwable, cask.Response[String]]): PartialFunction[Throwable, cask.Response[String]] =
+    propios.orElse {
+      case e: CodigoBarrasDuplicadoException => respond(Json.obj("error" -> e.getMessage, "codigoBarras" -> e.codigo), 409)
+      case e: NoSuchElementException => respond(Json.obj("error" -> e.getMessage), 404)
+      case e: JsResultException => respond(Json.obj("error" -> s"Datos inválidos: ${e.getMessage}"), 400)
+      case _: com.fasterxml.jackson.core.JsonProcessingException => respond(Json.obj("error" -> "El contenido enviado no es válido."), 400)
+      case e: IllegalArgumentException => respond(Json.obj("error" -> e.getMessage), 400)
+      case NonFatal(e) =>
+        e.printStackTrace()
+        respond(Json.obj("error" -> e.getMessage), 500)
+    }
+
+  protected def manejarCon(propios: PartialFunction[Throwable, cask.Response[String]])(accion: => cask.Response[String]): cask.Response[String] =
+    try accion catch respuestaError(propios)
+
+  protected def manejar(accion: => cask.Response[String]): cask.Response[String] = manejarCon(PartialFunction.empty)(accion)
+
+  /** Igual que manejar, para respuestas que no son JSON (archivos). */
+  protected def manejarArchivo(accion: => cask.model.Response.Raw): cask.model.Response.Raw =
+    try accion catch respuestaError(PartialFunction.empty).andThen(r => r: cask.model.Response.Raw)
 
   // ===== JSON Formatters Implícitos =====
 

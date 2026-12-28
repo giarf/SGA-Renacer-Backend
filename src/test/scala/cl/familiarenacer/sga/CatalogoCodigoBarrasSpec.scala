@@ -95,7 +95,7 @@ class CatalogoCodigoBarrasSpec extends AnyFunSuite with BeforeAndAfterAll {
   private val externoFalso = new ProductoExterno {
     def buscar(codigo: String) = OpenFoodFacts.sugerencia(codigo, offEjemplo).filter(_ => codigo == "7802095190016")
   }
-  private val app = new cask.Main { val allRoutes = Seq(new CatalogoRoutes(repoFalso, externoFalso)) }
+  private val app = new cl.familiarenacer.sga.api.ServidorSga { val allRoutes = Seq(new CatalogoRoutes(repoFalso, externoFalso)) }
   private val server = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
   private val client = HttpClient.newHttpClient()
   private var baseUrl = ""

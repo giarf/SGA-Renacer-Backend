@@ -55,23 +55,6 @@ class UsuariosRoutes(admin: AuthentikAdmin, auditoria: AuditoriaRepository)(impl
     auditoria.registrar(actor.sub, actor.nombre, Some(actor.email), accion, "usuario_authentik",
       Some(usuario.id.toString), Some(usuario.username), if (detalle.fields.isEmpty) None else Some(detalle))
 
-  // ===== OPTIONS =====
-
-  @cask.options("/api/usuarios")
-  def usuariosOptions() = corsOptions()
-  @cask.options("/api/usuarios/existe")
-  def existeOptions() = corsOptions()
-  @cask.options("/api/usuarios/auditoria")
-  def auditoriaOptions() = corsOptions()
-  @cask.options("/api/usuarios/:id")
-  def usuarioOptions(id: Int) = corsOptions()
-  @cask.options("/api/usuarios/:id/password")
-  def passwordOptions(id: Int) = corsOptions()
-  @cask.options("/api/usuarios/:id/admin")
-  def adminOptions(id: Int) = corsOptions()
-  @cask.options("/api/usuarios/:id/puerta")
-  def puertaOptions(id: Int) = corsOptions()
-
   // ===== ENDPOINTS =====
 
   @cask.get("/api/usuarios")

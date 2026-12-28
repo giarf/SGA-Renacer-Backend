@@ -59,15 +59,6 @@ class AccesosRoutes(repo: AccesoRepository, auditoria: AuditoriaRepository, list
     auditoria.registrar(actor.sub, actor.nombre, Some(actor.email), accion, "acceso_compartido", Some(a.id.toString), Some(a.usuarioNombre),
       Some(Json.obj("tipo" -> a.tipo, "recursoId" -> a.recursoId, "usuarioId" -> a.usuarioId, "venceEn" -> a.venceEn.map(_.toString)) ++ extra))
 
-  @cask.options("/api/accesos")
-  def accesosOptions() = corsOptions()
-  @cask.options("/api/accesos/mios")
-  def miosOptions() = corsOptions()
-  @cask.options("/api/accesos/usuarios")
-  def usuariosOptions() = corsOptions()
-  @cask.options("/api/accesos/:id")
-  def accesoOptions(id: Int) = corsOptions()
-
   @cask.get("/api/accesos/mios")
   def mios() = safely {
     // Sin usuario (AUTH_MODE log u off) los datos no se filtran: equivale a ver todo.

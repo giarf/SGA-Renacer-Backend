@@ -9,106 +9,56 @@ class RolesRoutes(rolesRepo: RolesRepository)(implicit cc: castor.Context, log: 
 
   // ===== LISTADOS INDEPENDIENTES =====
 
-  @cask.options("/api/beneficiarios")
-  def beneficiariosOptions() = corsOptions()
-
-  @cask.options("/api/colaboradores")
-  def colaboradoresOptions() = corsOptions()
-
-  @cask.options("/api/trabajadores")
-  def trabajadoresOptions() = corsOptions()
-
-  @cask.options("/api/directivos")
-  def directivosOptions() = corsOptions()
+  private def ficha(entidad: Entidad, persona: PersonaNatural): JsObject = Json.obj(
+    "id" -> entidad.id, "rut" -> entidad.rut, "nombres" -> persona.nombres, "apellidos" -> persona.apellidos,
+    "genero" -> persona.genero, "telefono" -> entidad.telefono, "correo" -> entidad.correo,
+    "direccion" -> entidad.direccion, "comuna" -> entidad.comuna
+  )
 
   @cask.get("/api/beneficiarios")
-  def listarBeneficiarios() = {
-    try {
-      val resultado = rolesRepo.listarBeneficiarios().map { case (entidad, persona, beneficiario) =>
-        Json.obj(
-          "id" -> entidad.id, "rut" -> entidad.rut,
-          "nombres" -> persona.nombres, "apellidos" -> persona.apellidos,
-          "genero" -> persona.genero, "telefono" -> entidad.telefono,
-          "correo" -> entidad.correo, "direccion" -> entidad.direccion,
-          "comuna" -> entidad.comuna,
-          "familiaId" -> beneficiario.familiaId,
-          "escolaridad" -> beneficiario.escolaridad,
-          "tallaRopa" -> beneficiario.tallaRopa,
-          "observacionesMedicas" -> beneficiario.observacionesMedicas
-        )
-      }
-      respond(Json.toJson(resultado))
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def listarBeneficiarios() = manejar {
+    val resultado = rolesRepo.listarBeneficiarios().map { case (entidad, persona, beneficiario) =>
+      ficha(entidad, persona) ++ Json.obj(
+        "familiaId" -> beneficiario.familiaId,
+        "escolaridad" -> beneficiario.escolaridad,
+        "tallaRopa" -> beneficiario.tallaRopa,
+        "observacionesMedicas" -> beneficiario.observacionesMedicas
+      )
     }
+    respond(Json.toJson(resultado))
   }
 
   @cask.get("/api/colaboradores")
-  def listarColaboradores() = {
-    try {
-      val resultado = rolesRepo.listarColaboradores().map { case (entidad, persona, colaborador) =>
-        Json.obj(
-          "id" -> entidad.id, "rut" -> entidad.rut,
-          "nombres" -> persona.nombres, "apellidos" -> persona.apellidos,
-          "genero" -> persona.genero, "telefono" -> entidad.telefono,
-          "correo" -> entidad.correo, "direccion" -> entidad.direccion,
-          "comuna" -> entidad.comuna,
-          "tipoColaborador" -> colaborador.tipoColaborador,
-          "esAnonimo" -> colaborador.esAnonimo
-        )
-      }
-      respond(Json.toJson(resultado))
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def listarColaboradores() = manejar {
+    val resultado = rolesRepo.listarColaboradores().map { case (entidad, persona, colaborador) =>
+      ficha(entidad, persona) ++ Json.obj(
+        "tipoColaborador" -> colaborador.tipoColaborador,
+        "esAnonimo" -> colaborador.esAnonimo
+      )
     }
+    respond(Json.toJson(resultado))
   }
 
   @cask.get("/api/trabajadores")
-  def listarTrabajadores() = {
-    try {
-      val resultado = rolesRepo.listarTrabajadores().map { case (entidad, persona, trabajador) =>
-        Json.obj(
-          "id" -> entidad.id, "rut" -> entidad.rut,
-          "nombres" -> persona.nombres, "apellidos" -> persona.apellidos,
-          "genero" -> persona.genero, "telefono" -> entidad.telefono,
-          "correo" -> entidad.correo, "direccion" -> entidad.direccion,
-          "comuna" -> entidad.comuna,
-          "cargo" -> trabajador.cargo,
-          "fechaIngreso" -> trabajador.fechaIngreso
-        )
-      }
-      respond(Json.toJson(resultado))
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def listarTrabajadores() = manejar {
+    val resultado = rolesRepo.listarTrabajadores().map { case (entidad, persona, trabajador) =>
+      ficha(entidad, persona) ++ Json.obj(
+        "cargo" -> trabajador.cargo,
+        "fechaIngreso" -> trabajador.fechaIngreso
+      )
     }
+    respond(Json.toJson(resultado))
   }
 
   @cask.get("/api/directivos")
-  def listarDirectivos() = {
-    try {
-      val resultado = rolesRepo.listarDirectivos().map { case (entidad, persona, directivo) =>
-        Json.obj(
-          "id" -> entidad.id, "rut" -> entidad.rut,
-          "nombres" -> persona.nombres, "apellidos" -> persona.apellidos,
-          "genero" -> persona.genero, "telefono" -> entidad.telefono,
-          "correo" -> entidad.correo, "direccion" -> entidad.direccion,
-          "comuna" -> entidad.comuna,
-          "cargo" -> directivo.cargo,
-          "firmaDigitalUrl" -> directivo.firmaDigitalUrl
-        )
-      }
-      respond(Json.toJson(resultado))
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def listarDirectivos() = manejar {
+    val resultado = rolesRepo.listarDirectivos().map { case (entidad, persona, directivo) =>
+      ficha(entidad, persona) ++ Json.obj(
+        "cargo" -> directivo.cargo,
+        "firmaDigitalUrl" -> directivo.firmaDigitalUrl
+      )
     }
+    respond(Json.toJson(resultado))
   }
 
   initialize()

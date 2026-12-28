@@ -1,6 +1,6 @@
 package cl.familiarenacer.sga.api.routes
 
-import cl.familiarenacer.sga.api.ApiSupport
+import cl.familiarenacer.sga.api.Cors
 import cl.familiarenacer.sga.auth.Autenticacion
 import cl.familiarenacer.sga.mcp._
 import cl.familiarenacer.sga.repositorios.CampanaRepository
@@ -27,8 +27,8 @@ class McpRoutes(repo: CampanaRepository, rutas: () => Seq[cask.Routes] = () => N
     val salida = servidor.procesar(request.text(), contexto)
     // Con CORS de la web: el Dashboard AI usa este mismo servidor desde el navegador.
     salida.cuerpo match {
-      case Some(cuerpo) => json(cuerpo, salida.status, ApiSupportCors.headers)
-      case None => cask.Response("", statusCode = salida.status, headers = ApiSupportCors.headers)
+      case Some(cuerpo) => json(cuerpo, salida.status, Cors.headers)
+      case None => cask.Response("", statusCode = salida.status, headers = Cors.headers)
     }
   }
 
@@ -59,23 +59,5 @@ class McpRoutes(repo: CampanaRepository, rutas: () => Seq[cask.Routes] = () => N
     json(cuerpo, status, publico :+ ("Cache-Control" -> "no-store"))
   }
 
-  // Preflight: FiltroAutenticacion lo responde antes de llegar aquí; cask exige que la ruta exista para OPTIONS.
-  @cask.options(ConfigMcp.ruta)
-  def mcpOptions() = cask.Response("", statusCode = 204)
-  @cask.options(ConfigMcp.rutaMetadatos)
-  def metadatosOptions() = cask.Response("", statusCode = 204)
-  @cask.options(ConfigMcp.rutaMetadatos + ConfigMcp.ruta)
-  def metadatosMcpOptions() = cask.Response("", statusCode = 204)
-  @cask.options(AutorizacionMcp.rutaMetadatosAS)
-  def metadatosASOptions() = cask.Response("", statusCode = 204)
-  @cask.options(AutorizacionMcp.rutaMetadatosOidc)
-  def metadatosOidcOptions() = cask.Response("", statusCode = 204)
-  @cask.options(AutorizacionMcp.rutaRegistro)
-  def registrarOptions() = cask.Response("", statusCode = 204)
-
   initialize()
-}
-
-private object ApiSupportCors extends ApiSupport {
-  val headers: Seq[(String, String)] = corsHeaders
 }

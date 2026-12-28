@@ -21,23 +21,6 @@ class AsistenciaRoutes(repo: AsistenciaRepository)(implicit cc: castor.Context, 
       respond(Json.obj("error" -> "No se pudo guardar o consultar la asistencia. Intenta nuevamente."), 500)
   }
 
-  @cask.options("/api/asistencia/eventos")
-  def eventosOptions() = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId")
-  def eventoOptions(eventoId: Int) = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId/personas")
-  def personasOptions(eventoId: Int) = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId/personas/:asistenciaId")
-  def personaOptions(eventoId: Int, asistenciaId: Int) = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId/columnas")
-  def columnasOptions(eventoId: Int) = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId/columnas/:columnaId")
-  def columnaOptions(eventoId: Int, columnaId: Int) = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId/personas/:asistenciaId/valores/:columnaId")
-  def valorOptions(eventoId: Int, asistenciaId: Int, columnaId: Int) = corsOptions()
-  @cask.options("/api/asistencia/eventos/:eventoId/valores-lote")
-  def valoresLoteOptions(eventoId: Int) = corsOptions()
-
   @cask.get("/api/asistencia/eventos")
   def listar() = safely { respond(Json.toJson(repo.listar().filter(e => Autenticacion.tieneRegistro(TipoAcceso.Evento, e.id)))) }
 

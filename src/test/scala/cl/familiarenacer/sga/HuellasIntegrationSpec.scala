@@ -52,7 +52,7 @@ class HuellasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     val huellero = new HuelleroFalso
     val matcher = new HuellaMatcher(umbral = 40, margen = 0, minimoMinucias = 15)
     val eventoId = f.repo.crear(CrearEventoAsistencia("Once", LocalDate.of(2026, 11, 1)))
-    val app = new cask.Main { val allRoutes = Seq(new HuellasRoutes(repo, huellero, matcher, f.repo)) }
+    val app = new cl.familiarenacer.sga.api.ServidorSga { val allRoutes = Seq(new HuellasRoutes(repo, huellero, matcher, f.repo)) }
     val server = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
     server.start()
     try {

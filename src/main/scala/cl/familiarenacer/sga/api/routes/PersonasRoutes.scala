@@ -1,40 +1,22 @@
 package cl.familiarenacer.sga.api.routes
 
-import cl.familiarenacer.sga.api.ApiSupport
+import cl.familiarenacer.sga.api.{ApiSupport, ArchivosSupport, Cors, DatosPersona}
 import cl.familiarenacer.sga.auth.Autenticacion
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.repositorios.{EntidadRepository, EtiquetaRepository}
-import io.undertow.server.handlers.form.{FormData, FormDataParser, FormParserFactory}
+import io.undertow.server.handlers.form.FormData
 import play.api.libs.json._
-import java.time.LocalDate
+import java.time.{LocalDate, LocalDateTime}
 import java.nio.file.{Files, Path, Paths, StandardCopyOption}
-import scala.jdk.CollectionConverters._
+import scala.util.Try
 
-class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepository)(implicit cc: castor.Context, log: cask.Logger) extends cask.Routes with ApiSupport {
+class PersonasRoutes(
+  entidadRepo: EntidadRepository,
+  etiquetaRepo: EtiquetaRepository,
+  fotosPersonasDir: Path = Paths.get(sys.env.getOrElse("PERSONAS_FOTOS_DIR", "personas-fotos"))
+)(implicit cc: castor.Context, log: cask.Logger) extends cask.Routes with ApiSupport with ArchivosSupport {
 
   // ===== DTOs =====
-
-  case class EditarPersonaRequest(
-    id: Int,
-    rut: Option[String],
-    tipoEntidad: String,
-    telefono: Option[String],
-    correo: Option[String],
-    direccion: Option[String],
-    comuna: Option[String],
-    region: Option[String] = None,
-    redSocial: Option[String] = None,
-    gestorId: Option[Int] = None,
-    anotaciones: Option[String] = None,
-    sector: Option[String] = None,
-    nombres: String,
-    apellidos: Option[String],
-    genero: Option[String],
-    ocupacion: Option[String] = None,
-    fechaNacimiento: Option[LocalDate] = None,
-    fotoUrl: Option[String] = None
-  )
-  implicit val editarPersonaFormat: OFormat[EditarPersonaRequest] = Json.format[EditarPersonaRequest]
 
   case class PersonaCompletaResponse(
     id: Int,
@@ -59,24 +41,16 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
   )
   implicit val personaCompletaFormat: OFormat[PersonaCompletaResponse] = Json.format[PersonaCompletaResponse]
 
-  case class RegistrarPersonaRequest(
-    rut: Option[String],
-    telefono: Option[String],
-    correo: Option[String],
-    direccion: Option[String],
-    comuna: Option[String],
-    region: Option[String] = None,
-    redSocial: Option[String] = None,
-    gestorId: Option[Int] = None,
-    anotaciones: Option[String] = None,
-    sector: Option[String] = None,
-    nombres: String,
-    apellidos: Option[String],
-    genero: Option[String],
-    ocupacion: Option[String] = None,
-    fechaNacimiento: Option[LocalDate] = None
+  private def respuesta(entidad: Entidad, persona: PersonaNatural, etiquetas: List[Etiqueta]) = PersonaCompletaResponse(
+    id = entidad.id, rut = entidad.rut, tipoEntidad = entidad.tipoEntidad,
+    telefono = entidad.telefono, correo = entidad.correo,
+    direccion = entidad.direccion, comuna = entidad.comuna, region = entidad.region,
+    redSocial = entidad.redSocial, gestorId = entidad.gestorId,
+    anotaciones = entidad.anotaciones, sector = entidad.sector,
+    nombres = persona.nombres, apellidos = persona.apellidos,
+    genero = persona.genero, ocupacion = persona.ocupacion,
+    fechaNacimiento = persona.fechaNacimiento, fotoUrl = persona.fotoUrl, etiquetas = etiquetas
   )
-  implicit val registrarPersonaFormat: OFormat[RegistrarPersonaRequest] = Json.format[RegistrarPersonaRequest]
 
   /** Alta mínima desde un buscador cuando la persona no está registrada (miembros y admins). */
   case class RegistroRapidoRequest(nombres: String, apellidos: String, telefono: String)
@@ -84,22 +58,10 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
 
   // ===== ENDPOINTS =====
 
-  @cask.options("/api/personas/test")
-  def testOptions() = corsOptions()
-
   @cask.get("/api/personas/test")
   def test() = {
-    cask.Response(data = "Test", statusCode = 200, headers = corsHeaders)
+    cask.Response(data = "Test", statusCode = 200, headers = Cors.headers)
   }
-
-  @cask.options("/api/personas")
-  def personasOptions() = corsOptions()
-
-  @cask.options("/api/personas/:id")
-  def personaByIdOptions(id: Int) = corsOptions()
-
-  @cask.options("/api/personas/:id/foto")
-  def personaFotoOptions(id: Int) = corsOptions()
 
   /** Sin la sección: identificación, y correo y foto solo en la ficha propia, para reconocer al responsable de un formulario. */
   private def identificacion(entidad: Entidad, persona: PersonaNatural): JsObject = {
@@ -112,109 +74,43 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
   }
 
   @cask.get("/api/personas")
-  def listarPersonas() = {
-    try {
-      val personasDB = entidadRepo.listarTodasLasPersonas()
-      if (!Autenticacion.tieneSeccion(TipoAcceso.Entidades)) respond(Json.toJson(personasDB.map { case (e, p) => identificacion(e, p) }))
-      else {
-        val etiquetasMap = etiquetaRepo.todasLasEtiquetasAgrupadas() // OPTIMIZACION N+1
-        val resultado = personasDB.map { case (entidad, persona) =>
-          PersonaCompletaResponse(
-            id = entidad.id, rut = entidad.rut, tipoEntidad = entidad.tipoEntidad,
-            telefono = entidad.telefono, correo = entidad.correo,
-            direccion = entidad.direccion, comuna = entidad.comuna, region = entidad.region,
-            redSocial = entidad.redSocial, gestorId = entidad.gestorId,
-            anotaciones = entidad.anotaciones, sector = entidad.sector,
-            nombres = persona.nombres, apellidos = persona.apellidos,
-            genero = persona.genero, ocupacion = persona.ocupacion,
-            fechaNacimiento = persona.fechaNacimiento, fotoUrl = persona.fotoUrl,
-            etiquetas = etiquetasMap.getOrElse(entidad.id, Nil) // O(1) lookup en memoria
-          )
-        }
-        respond(Json.toJson(resultado))
-      }
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def listarPersonas() = manejar {
+    val personasDB = entidadRepo.listarTodasLasPersonas()
+    if (!Autenticacion.tieneSeccion(TipoAcceso.Entidades)) respond(Json.toJson(personasDB.map { case (e, p) => identificacion(e, p) }))
+    else {
+      val etiquetasMap = etiquetaRepo.todasLasEtiquetasAgrupadas()
+      val resultado = personasDB.map { case (entidad, persona) => respuesta(entidad, persona, etiquetasMap.getOrElse(entidad.id, Nil)) }
+      respond(Json.toJson(resultado))
     }
   }
 
   @cask.get("/api/personas/:id")
-  def obtenerPersona(id: Int) = {
-    try {
-      entidadRepo.obtenerPersonaCompleta(id) match {
-        case Some((entidad, persona)) =>
-          val response = PersonaCompletaResponse(
-            id = entidad.id, rut = entidad.rut, tipoEntidad = entidad.tipoEntidad,
-            telefono = entidad.telefono, correo = entidad.correo,
-            direccion = entidad.direccion, comuna = entidad.comuna, region = entidad.region,
-            redSocial = entidad.redSocial, gestorId = entidad.gestorId,
-            anotaciones = entidad.anotaciones, sector = entidad.sector,
-            nombres = persona.nombres, apellidos = persona.apellidos,
-            genero = persona.genero, ocupacion = persona.ocupacion,
-            fechaNacimiento = persona.fechaNacimiento, fotoUrl = persona.fotoUrl,
-            etiquetas = etiquetaRepo.etiquetasPorEntidad(entidad.id)
-          )
-          respond(Json.toJson(response))
-        case None =>
-          respond(Json.obj("error" -> s"ID $id no encontrado"), 404)
-      }
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def obtenerPersona(id: Int) = manejar {
+    entidadRepo.obtenerPersonaCompleta(id) match {
+      case Some((entidad, persona)) => respond(Json.toJson(respuesta(entidad, persona, etiquetaRepo.etiquetasPorEntidad(entidad.id))))
+      case None => respond(Json.obj("error" -> s"ID $id no encontrado"), 404)
     }
   }
 
   @cask.post("/api/personas")
-  def registrarPersona(request: cask.Request): cask.Response[String] = {
-    val maybeBody: Either[cask.Response[String], (RegistrarPersonaRequest, Option[FormData], Option[FormDataParser])] = try {
-      Right(parseRegistrarPersonaRequest(request))
-    } catch {
-      case e: Exception =>
-        Left(respond(Json.obj("error" -> "JSON inválido o campos faltantes"), 400))
-    }
-
-    maybeBody match {
-      case Left(errorResponse) => errorResponse
-      case Right((body, formDataOpt, parserOpt)) =>
-        try {
-          validarFotoPersona(formDataOpt)
-          val nuevaEntidad = Entidad(
-            id = 0, rut = body.rut, tipoEntidad = Some("PersonaNatural"),
-            telefono = body.telefono, correo = body.correo,
-            direccion = body.direccion, comuna = body.comuna, region = body.region,
-            redSocial = body.redSocial, gestorId = body.gestorId,
-            anotaciones = body.anotaciones, sector = body.sector,
-            createdAt = Some(java.time.LocalDateTime.now())
-          )
-          val nuevaPersona = PersonaNatural(
-            entidadId = 0, nombres = body.nombres,
-            apellidos = body.apellidos, genero = body.genero,
-            ocupacion = body.ocupacion, fechaNacimiento = body.fechaNacimiento
-          )
-          val idGenerado = entidadRepo.registrarPersonaNatural(nuevaPersona, nuevaEntidad)
-          guardarFotoPersonaSiExiste(formDataOpt, idGenerado.toInt).foreach { fotoUrl =>
-            entidadRepo.actualizarFotoPersona(idGenerado.toInt, Some(fotoUrl))
-          }
-          respond(Json.obj("mensaje" -> "Persona creada exitosamente", "id" -> idGenerado), 201)
-        } catch {
-          case e: org.postgresql.util.PSQLException if e.getSQLState == "23505" =>
-            respond(Json.obj("error" -> s"Ya existe una entidad registrada con el RUT ${body.rut.getOrElse("")}"), 409)
-          case e: IllegalArgumentException =>
-            respond(Json.obj("error" -> e.getMessage), 400)
-          case e: Exception =>
-            e.printStackTrace()
-            respond(Json.obj("error" -> e.getMessage), 500)
-        } finally {
-          parserOpt.foreach(_.close())
-        }
-    }
+  def registrarPersona(request: cask.Request): cask.Response[String] = manejar {
+    if (isMultipart(request)) conFormulario(request)(formData => registrar(datosDeFormulario(formData), fotoAdjunta(formData)))
+    else registrar(Json.parse(request.text()).as[DatosPersona], None)
   }
 
-  @cask.options("/api/personas/rapida")
-  def personaRapidaOptions() = corsOptions()
+  private def registrar(leerDatos: => DatosPersona, foto: => Option[Foto]): cask.Response[String] =
+    Try(leerDatos).toOption match {
+      case None => respond(Json.obj("error" -> "JSON inválido o campos faltantes"), 400)
+      case Some(datos) => manejarCon {
+        case e: org.postgresql.util.PSQLException if e.getSQLState == "23505" =>
+          respond(Json.obj("error" -> s"Ya existe una entidad registrada con el RUT ${datos.rut.getOrElse("")}"), 409)
+      } {
+        val fotoValida = foto
+        val id = entidadRepo.registrarPersonaNatural(datos.persona(), datos.entidad(createdAt = Some(LocalDateTime.now())))
+        fotoValida.foreach(f => entidadRepo.actualizarFotoPersona(id.toInt, Some(guardarFoto(f, id.toInt))))
+        respond(Json.obj("mensaje" -> "Persona creada exitosamente", "id" -> id), 201)
+      }
+    }
 
   /**
    * Registro rápido: solo nombres, apellidos y teléfono. Lo usan los formularios cuando la
@@ -222,7 +118,7 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
    */
   @cask.post("/api/personas/rapida")
   def registrarPersonaRapida(request: cask.Request): cask.Response[String] = {
-    scala.util.Try(Json.parse(request.text())).toOption.flatMap(_.validate[RegistroRapidoRequest].asOpt) match {
+    Try(Json.parse(request.text())).toOption.flatMap(_.validate[RegistroRapidoRequest].asOpt) match {
       case None => respond(Json.obj("error" -> "Debes indicar nombres, apellidos y teléfono"), 400)
       case Some(body) =>
         val limpio = (t: String) => t.trim.replaceAll("\\s+", " ")
@@ -231,13 +127,13 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
         val telefono = body.telefono.trim.replaceAll("[^0-9+]", "")
         if (nombres.isEmpty || apellidos.isEmpty) respond(Json.obj("error" -> "Nombres y apellidos son obligatorios"), 400)
         else if (telefono.count(_.isDigit) < 8) respond(Json.obj("error" -> "Ingresa un teléfono válido"), 400)
-        else try {
+        else manejar {
           val autor = Autenticacion.actual.map(_.etiqueta).getOrElse("sistema")
           val entidad = Entidad(
             id = 0, rut = None, tipoEntidad = Some("PersonaNatural"),
             telefono = Some(telefono), correo = None, direccion = None, comuna = None,
             anotaciones = Some(s"Registro rápido por $autor: completar ficha"),
-            createdAt = Some(java.time.LocalDateTime.now())
+            createdAt = Some(LocalDateTime.now())
           )
           val persona = PersonaNatural(entidadId = 0, nombres = nombres, apellidos = Some(apellidos), genero = None)
           val id = entidadRepo.registrarPersonaNatural(persona, entidad)
@@ -246,220 +142,97 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
             "nombres" -> nombres, "apellidos" -> apellidos,
             "nombreCompleto" -> s"$nombres $apellidos", "telefono" -> telefono
           ), 201)
-        } catch {
-          case e: Exception =>
-            e.printStackTrace()
-            respond(Json.obj("error" -> e.getMessage), 500)
         }
     }
   }
 
+  private def exigirPersona(id: Int): Unit = {
+    if (id <= 0) throw new IllegalArgumentException("id debe ser mayor a 0")
+    if (entidadRepo.obtenerPersonaCompleta(id).isEmpty) throw new NoSuchElementException(s"No existe persona con ID $id")
+  }
+
   @cask.get("/api/personas/:id/foto")
-  def obtenerFotoPersona(id: Int): cask.model.Response.Raw = {
-    try {
-      if (id <= 0) throw new IllegalArgumentException("id debe ser mayor a 0")
-      entidadRepo.obtenerPersonaCompleta(id).getOrElse(
-        throw new NoSuchElementException(s"No existe persona con ID $id")
-      )
-
-      val path = buscarFotoPersona(id).getOrElse(
-        throw new NoSuchElementException(s"No existe foto para la persona con ID $id")
-      )
-      val fileName = path.getFileName.toString.replace("\"", "")
-      val contentType = Option(Files.probeContentType(path)).getOrElse("application/octet-stream")
-
-      cask.model.StaticFile(
-        path = path.toString,
-        headers = Seq(
-          "Content-Type" -> contentType,
-          "Content-Disposition" -> s"""inline; filename="$fileName""""
-        ) ++ corsHeaders
-      )
-    } catch {
-      case e: NoSuchElementException => respondRawJson(Json.obj("error" -> e.getMessage), 404)
-      case e: IllegalArgumentException => respondRawJson(Json.obj("error" -> e.getMessage), 400)
-      case e: Exception =>
-        e.printStackTrace()
-        respondRawJson(Json.obj("error" -> e.getMessage), 500)
-    }
+  def obtenerFotoPersona(id: Int): cask.model.Response.Raw = manejarArchivo {
+    exigirPersona(id)
+    servirArchivo(buscarFotoPersona(id).getOrElse(throw new NoSuchElementException(s"No existe foto para la persona con ID $id")))
   }
 
   @cask.post("/api/personas/:id/foto")
-  def actualizarFotoPersona(id: Int, request: cask.Request): cask.Response[String] = {
-    try {
-      if (id <= 0) throw new IllegalArgumentException("id debe ser mayor a 0")
-      if (!isMultipart(request)) throw new IllegalArgumentException("Debe enviar multipart/form-data en la subida de foto")
-      entidadRepo.obtenerPersonaCompleta(id).getOrElse(
-        throw new NoSuchElementException(s"No existe persona con ID $id")
-      )
-
-      val parser = FormParserFactory.builder().build().createParser(request.exchange)
-      if (parser == null) throw new IllegalArgumentException("No se pudo inicializar parser multipart")
-      try {
-        val formData = parser.parseBlocking()
-        validarFotoPersona(Some(formData))
-        eliminarFotoPersona(id)
-        val fotoUrl = guardarFotoPersonaSiExiste(Some(formData), id).getOrElse(
-          throw new IllegalArgumentException("Debe adjuntar un archivo en el campo 'foto'")
-        )
-        entidadRepo.actualizarFotoPersona(id, Some(fotoUrl))
-        respond(Json.obj("mensaje" -> "Foto actualizada correctamente", "fotoUrl" -> fotoUrl))
-      } finally {
-        parser.close()
-      }
-    } catch {
-      case e: NoSuchElementException => respond(Json.obj("error" -> e.getMessage), 404)
-      case e: IllegalArgumentException => respond(Json.obj("error" -> e.getMessage), 400)
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def actualizarFotoPersona(id: Int, request: cask.Request): cask.Response[String] = manejar {
+    exigirPersona(id)
+    if (!isMultipart(request)) throw new IllegalArgumentException("Debe enviar multipart/form-data en la subida de foto")
+    conFormulario(request) { formData =>
+      val foto = fotoAdjunta(formData).getOrElse(throw new IllegalArgumentException("Debe adjuntar un archivo en el campo 'foto'"))
+      eliminarFotoPersona(id)
+      val fotoUrl = guardarFoto(foto, id)
+      entidadRepo.actualizarFotoPersona(id, Some(fotoUrl))
+      respond(Json.obj("mensaje" -> "Foto actualizada correctamente", "fotoUrl" -> fotoUrl))
     }
   }
 
   @cask.delete("/api/personas/:id/foto")
-  def borrarFotoPersona(id: Int): cask.Response[String] = {
-    try {
-      if (id <= 0) throw new IllegalArgumentException("id debe ser mayor a 0")
-      entidadRepo.obtenerPersonaCompleta(id).getOrElse(
-        throw new NoSuchElementException(s"No existe persona con ID $id")
-      )
-      eliminarFotoPersona(id)
-      entidadRepo.actualizarFotoPersona(id, None)
-      respond(Json.obj("mensaje" -> "Foto eliminada correctamente"))
-    } catch {
-      case e: NoSuchElementException => respond(Json.obj("error" -> e.getMessage), 404)
-      case e: IllegalArgumentException => respond(Json.obj("error" -> e.getMessage), 400)
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
-    }
+  def borrarFotoPersona(id: Int): cask.Response[String] = manejar {
+    exigirPersona(id)
+    eliminarFotoPersona(id)
+    entidadRepo.actualizarFotoPersona(id, None)
+    respond(Json.obj("mensaje" -> "Foto eliminada correctamente"))
   }
 
   @cask.put("/api/personas/:id")
-  def editarPersona(id: Int, request: cask.Request) = {
-    try {
-      val body = Json.parse(request.text()).as[EditarPersonaRequest]
-      val entidad = Entidad(
-        id = id, rut = body.rut, tipoEntidad = Some("PersonaNatural"),
-        telefono = body.telefono, correo = body.correo,
-        direccion = body.direccion, comuna = body.comuna, region = body.region,
-        redSocial = body.redSocial, gestorId = body.gestorId,
-        anotaciones = body.anotaciones, sector = body.sector,
-        createdAt = None
-      )
-      val persona = PersonaNatural(
-        entidadId = id, nombres = body.nombres,
-        apellidos = body.apellidos, genero = body.genero,
-        ocupacion = body.ocupacion, fechaNacimiento = body.fechaNacimiento
-      )
-      val rowsUpdated = entidadRepo.actualizarPersonaNatural(id, persona, entidad)
-      if (rowsUpdated > 0) {
-        respond(Json.obj("mensaje" -> "Persona actualizada exitosamente", "filasActualizadas" -> rowsUpdated))
-      } else {
-        respond(Json.obj("error" -> s"No se encontró la persona con ID $id"), 404)
-      }
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def editarPersona(id: Int, request: cask.Request) = manejar {
+    val body = Json.parse(request.text()).as[DatosPersona]
+    val rowsUpdated = entidadRepo.actualizarPersonaNatural(id, body.persona(id), body.entidad(id))
+    if (rowsUpdated > 0) {
+      respond(Json.obj("mensaje" -> "Persona actualizada exitosamente", "filasActualizadas" -> rowsUpdated))
+    } else {
+      respond(Json.obj("error" -> s"No se encontró la persona con ID $id"), 404)
     }
   }
 
   @cask.delete("/api/personas/:id")
-  def eliminarPersona(id: Int) = {
-    try {
-      val eliminado = entidadRepo.eliminarPersona(id)
-      if (eliminado) {
-        eliminarFotoPersona(id)
-        respond(Json.obj("mensaje" -> "Persona eliminada exitosamente"))
-      } else {
-        respond(Json.obj("error" -> "No se encontró la persona con ese ID"), 404)
-      }
-    } catch {
-      case e: org.postgresql.util.PSQLException if e.getSQLState == "23503" =>
-        respond(Json.obj("error" -> "No se puede eliminar la persona porque tiene registros asociados"), 409)
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def eliminarPersona(id: Int) = manejarCon {
+    case e: org.postgresql.util.PSQLException if e.getSQLState == "23503" =>
+      respond(Json.obj("error" -> "No se puede eliminar la persona porque tiene registros asociados"), 409)
+  } {
+    val eliminado = entidadRepo.eliminarPersona(id)
+    if (eliminado) {
+      eliminarFotoPersona(id)
+      respond(Json.obj("mensaje" -> "Persona eliminada exitosamente"))
+    } else {
+      respond(Json.obj("error" -> "No se encontró la persona con ese ID"), 404)
     }
   }
 
   initialize()
 
-  private def parseRegistrarPersonaRequest(request: cask.Request): (RegistrarPersonaRequest, Option[FormData], Option[FormDataParser]) = {
-    if (isMultipart(request)) {
-      val parser = FormParserFactory.builder().build().createParser(request.exchange)
-      if (parser == null) throw new IllegalArgumentException("No se pudo inicializar parser multipart")
-      val formData = parser.parseBlocking()
-      val fechaNacimiento = formValue(formData, "fechaNacimiento").map(LocalDate.parse)
-      val body = RegistrarPersonaRequest(
-        rut = formValue(formData, "rut"),
-        telefono = formValue(formData, "telefono"),
-        correo = formValue(formData, "correo"),
-        direccion = formValue(formData, "direccion"),
-        comuna = formValue(formData, "comuna"),
-        region = formValue(formData, "region"),
-        redSocial = formValue(formData, "redSocial"),
-        gestorId = formValue(formData, "gestorId").map(_.toInt),
-        anotaciones = formValue(formData, "anotaciones"),
-        sector = formValue(formData, "sector"),
-        nombres = formValue(formData, "nombres").getOrElse(throw new IllegalArgumentException("nombres es obligatorio")),
-        apellidos = formValue(formData, "apellidos"),
-        genero = formValue(formData, "genero"),
-        ocupacion = formValue(formData, "ocupacion"),
-        fechaNacimiento = fechaNacimiento
-      )
-      (body, Some(formData), Some(parser))
-    } else {
-      (Json.parse(request.text()).as[RegistrarPersonaRequest], None, None)
-    }
+  private case class Foto(origen: Path, extension: String)
+
+  private def datosDeFormulario(formData: FormData): DatosPersona = {
+    def valor(campo: String) = Option(formData.getFirst(campo)).map(_.getValue.trim).filter(_.nonEmpty)
+    DatosPersona(
+      rut = valor("rut"), telefono = valor("telefono"), correo = valor("correo"),
+      direccion = valor("direccion"), comuna = valor("comuna"), region = valor("region"),
+      redSocial = valor("redSocial"), gestorId = valor("gestorId").map(_.toInt),
+      anotaciones = valor("anotaciones"), sector = valor("sector"),
+      nombres = valor("nombres").getOrElse(throw new IllegalArgumentException("nombres es obligatorio")),
+      apellidos = valor("apellidos"), genero = valor("genero"), ocupacion = valor("ocupacion"),
+      fechaNacimiento = valor("fechaNacimiento").map(LocalDate.parse)
+    )
   }
 
-  private def guardarFotoPersonaSiExiste(formDataOpt: Option[FormData], personaId: Int): Option[String] = {
-    formDataOpt.flatMap { formData =>
-      val fotoForm = Option(formData.getFirst("foto")).filter(_.isFile)
-      fotoForm.map { foto =>
-        val sourcePath = Option(foto.getPath)
-          .orElse(Option(foto.getFile).map(_.toPath))
-          .getOrElse(throw new IllegalArgumentException("No se pudo leer la foto adjunta"))
-        if (!Files.exists(sourcePath)) throw new IllegalArgumentException("El archivo temporal de la foto no está disponible")
-        val size = Files.size(sourcePath)
-        if (size > maxFotoBytes) throw new IllegalArgumentException("La foto no puede superar 5 MB")
-
-        val extension = extraerExtensionImagen(Option(foto.getFileName))
-        Files.createDirectories(fotosPersonasDir)
-        val targetFileName = s"persona_${personaId}$extension"
-        val targetPath = fotosPersonasDir.resolve(targetFileName).normalize()
-        Files.copy(sourcePath, targetPath, StandardCopyOption.REPLACE_EXISTING)
-        s"/api/personas/$personaId/foto"
-      }
-    }
+  /** Foto adjunta ya validada: tamaño y formato. */
+  private def fotoAdjunta(formData: FormData): Option[Foto] = adjunto(formData, "foto").map { case (nombre, path) =>
+    if (Files.size(path) > maxFotoBytes) throw new IllegalArgumentException("La foto no puede superar 5 MB")
+    Foto(path, extensionImagen(nombre))
   }
 
-  private def validarFotoPersona(formDataOpt: Option[FormData]): Unit = {
-    formDataOpt
-      .flatMap(formData => Option(formData.getFirst("foto")).filter(_.isFile))
-      .foreach { foto =>
-        val sourcePath = Option(foto.getPath)
-          .orElse(Option(foto.getFile).map(_.toPath))
-          .getOrElse(throw new IllegalArgumentException("No se pudo leer la foto adjunta"))
-        if (!Files.exists(sourcePath)) throw new IllegalArgumentException("El archivo temporal de la foto no está disponible")
-        if (Files.size(sourcePath) > maxFotoBytes) throw new IllegalArgumentException("La foto no puede superar 5 MB")
-        extraerExtensionImagen(Option(foto.getFileName))
-      }
+  private def guardarFoto(foto: Foto, personaId: Int): String = {
+    Files.createDirectories(fotosPersonasDir)
+    Files.copy(foto.origen, fotosPersonasDir.resolve(s"persona_$personaId${foto.extension}"), StandardCopyOption.REPLACE_EXISTING)
+    s"/api/personas/$personaId/foto"
   }
 
-  private def formValue(formData: FormData, key: String): Option[String] = {
-    Option(formData.getFirst(key)).map(_.getValue).map(_.trim).filter(_.nonEmpty)
-  }
-
-  private def isMultipart(request: cask.Request): Boolean = {
-    Option(request.exchange.getRequestHeaders.getFirst("Content-Type"))
-      .exists(_.toLowerCase.startsWith("multipart/form-data"))
-  }
-
-  private def extraerExtensionImagen(fileNameOpt: Option[String]): String = {
-    val fileName = fileNameOpt.getOrElse("").trim
+  private def extensionImagen(fileName: String): String = {
     val dot = fileName.lastIndexOf('.')
     val rawExt = if (dot < 0 || dot == fileName.length - 1) "jpg" else fileName.substring(dot + 1).toLowerCase
     rawExt.replaceAll("[^a-z0-9]", "") match {
@@ -470,18 +243,8 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
     }
   }
 
-  private def buscarFotoPersona(personaId: Int): Option[Path] = {
-    if (personaId <= 0 || !Files.isDirectory(fotosPersonasDir)) return None
-    val fileNamePrefix = s"persona_$personaId."
-    val stream = Files.list(fotosPersonasDir)
-    try {
-      stream.iterator().asScala
-        .filter(path => Files.isRegularFile(path))
-        .find(path => path.getFileName.toString.startsWith(fileNamePrefix))
-    } finally {
-      stream.close()
-    }
-  }
+  private def buscarFotoPersona(personaId: Int): Option[Path] =
+    archivosEn(fotosPersonasDir)(_.startsWith(s"persona_$personaId.")).headOption
 
   private def eliminarFotoPersona(personaId: Int): Unit = {
     try {
@@ -491,14 +254,5 @@ class PersonasRoutes(entidadRepo: EntidadRepository, etiquetaRepo: EtiquetaRepos
     }
   }
 
-  private def respondRawJson(data: JsValue, statusCode: Int): cask.model.Response.Raw = {
-    cask.Response(
-      data = data.toString(),
-      statusCode = statusCode,
-      headers = Seq("Content-Type" -> "application/json") ++ corsHeaders
-    )
-  }
-
-  private val fotosPersonasDir: Path = Paths.get(sys.env.getOrElse("PERSONAS_FOTOS_DIR", "personas-fotos"))
   private val maxFotoBytes: Long = 5L * 1024L * 1024L
 }

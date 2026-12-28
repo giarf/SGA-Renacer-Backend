@@ -1,25 +1,13 @@
 package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.modelos._
-import cl.familiarenacer.sga.repositorios.TareaRepository.query
+import cl.familiarenacer.sga.repositorios.Jdbc.query
 import java.sql.{Connection, ResultSet}
 import java.time.{Instant, OffsetDateTime, ZoneOffset}
-import scala.util.Using
 
 /** Accesos temporales que un administrador da a un miembro, ligados a su `sub`. */
-class AccesoRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
-  private def connection[A](f: Connection => A): A = Using.resource(openConnection())(f)
-  private def transaction[A](f: Connection => A): A = connection { c =>
-    c.setAutoCommit(false)
-    try { val result = f(c); c.commit(); result }
-    catch { case e: Exception => c.rollback(); throw e }
-  }
-
-  def asegurarEsquema(): Unit = transaction { c =>
-    val sql = Using.resource(scala.io.Source.fromResource("accesos.sql"))(_.mkString)
-    Using.resource(c.createStatement())(_.execute(sql))
-    ()
-  }
+class AccesoRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) extends RepositorioJdbc(openConnection) {
+  def asegurarEsquema(): Unit = transaction(c => Jdbc.script(c, Jdbc.recurso("accesos.sql")))
 
   private val vigente = "(vence_en IS NULL OR vence_en > now())"
   private val clave = "tipo = ? AND COALESCE(evento_id, campana_id, 0) = ?"

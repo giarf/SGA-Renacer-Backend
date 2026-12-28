@@ -237,7 +237,7 @@ class McpSpec extends AnyFunSuite with BeforeAndAfterAll {
 
   // ===== HTTP con el decorador real =====
 
-  private val app = new cask.Main {
+  private val app = new cl.familiarenacer.sga.api.ServidorSga {
     override def mainDecorators = Seq(new FiltroAutenticacion())
     val allRoutes = Seq(new McpRoutes(new CampanaRepositoryFalso, autorizacion = autorizacion), new cl.familiarenacer.sga.api.routes.CampanasRoutes(new CampanaRepositoryFalso))
   }

@@ -37,7 +37,7 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     ResponsableTarea(3, admin.nombre, admin.sub, esAdmin = true, admin.email))
   @volatile private var directorio: () => List[ResponsableTarea] = () => responsables
   private val repo = new TareaRepository(() => conectar())
-  private val app = new cask.Main {
+  private val app = new cl.familiarenacer.sga.api.ServidorSga {
     val allRoutes = Seq(new TareasRoutes(repo, () => directorio(), id => responsables.find(_.id == id)))
     override def mainDecorators = Seq(new cask.RawDecorator {
       def wrapFunction(ctx: Request, delegate: Delegate): Result[Response.Raw] = {
@@ -1051,7 +1051,7 @@ class TareasIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     assume(db.nonEmpty, "Define TAREAS_TEST_JDBC_URL con una base desechable.")
     assume(Autenticacion.modo == "enforce", "solo aplica con AUTH_MODE=enforce")
     val externo = UsuarioSesion("uid-miembro", "externo", "Externo", miembro.email, Set("otro"))
-    val conFiltro = new cask.Main {
+    val conFiltro = new cl.familiarenacer.sga.api.ServidorSga {
       val allRoutes = Seq(new TareasRoutes(repo, () => responsables, id => responsables.find(_.id == id)))
       override def mainDecorators = Seq(new FiltroAutenticacion(_ => AccesosUsuario(),
         _.flatMap(h => (cuentas + ("externo" -> externo)).get(h.stripPrefix("Bearer "))).toRight("Falta iniciar sesión")))

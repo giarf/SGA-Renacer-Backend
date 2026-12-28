@@ -83,7 +83,7 @@ class AccesosIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
     private var puerto = 0
     def base = s"http://127.0.0.1:$puerto"
     private lazy val api = new ClienteApiHttp(base)
-    private val app = new cask.Main {
+    private val app = new cl.familiarenacer.sga.api.ServidorSga {
       override def mainDecorators = Seq(filtro)
       private val personas = new EntidadRepository(ctx)
       val allRoutes: Seq[cask.Routes] = Seq(new AccesosRoutes(accesos, auditoria, () => directorio, id => directorio.find(_.id == id)),
@@ -337,7 +337,7 @@ class AccesosSinSesionSpec extends AnyFunSuite {
     val eventos = new AsistenciaRepository(() => throw new IllegalStateException("sin base")) {
       override def listar() = List(EventoAsistencia(1, "Once", LocalDate.of(2026, 12, 20), "", 0))
     }
-    val app = new cask.Main { val allRoutes = Seq(new AccesosRoutes(null, null, () => Nil, _ => None), new AsistenciaRoutes(eventos)) }
+    val app = new cl.familiarenacer.sga.api.ServidorSga { val allRoutes = Seq(new AccesosRoutes(null, null, () => Nil, _ => None), new AsistenciaRoutes(eventos)) }
     val servidor = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
     servidor.start()
     try {

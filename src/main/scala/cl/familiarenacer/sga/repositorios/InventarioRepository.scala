@@ -10,16 +10,12 @@ import io.getquill._
  */
 class InventarioRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   import ctx._
+  private val existencias = new Existencias(ctx)
 
   /** Aplica la parte de esquema de catalogo-codigo-barras.sql (sin el backfill). */
   def asegurarEsquemaCatalogo(): Unit = {
-    val stream = Option(getClass.getResourceAsStream("/catalogo-codigo-barras.sql"))
-      .getOrElse(throw new IllegalStateException("Falta catalogo-codigo-barras.sql"))
-    val sql = Using.resource(scala.io.Source.fromInputStream(stream, "UTF-8"))(_.mkString).split("-- BACKFILL")(0)
-    Using.resource(ctx.dataSource.getConnection) { conn =>
-      Using.resource(conn.createStatement())(_.execute(sql))
-    }
-    ()
+    val sql = Jdbc.recurso("catalogo-codigo-barras.sql").split("-- BACKFILL")(0)
+    Using.resource(ctx.dataSource.getConnection)(Jdbc.script(_, sql))
   }
 
   // ===== Código de barras y precio de referencia =====
@@ -141,31 +137,9 @@ class InventarioRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
         val itemId = resolverItem(itemInput, OrigenDatos.Donacion)
 
         // 3. Recalcular Stock y PPP
-        // Ahora recuperamos el item (ya sea existente o recién creado) para actualizar stock
-        val itemActual = ctx.run(query[ItemCatalogo].filter(_.id == lift(itemId))).headOption
-          .getOrElse(throw new IllegalArgumentException(s"Error crítico: Item $itemId desapareció"))
+        existencias.sumar(itemId, cantidad, precio)
 
-        val stockActual = itemActual.stockActual.getOrElse(BigDecimal(0))
-        val valorTotalActual = itemActual.valorTotalStock.getOrElse(BigDecimal(0))
-
-        val nuevoStock = stockActual + cantidad
-        // PPP: (ValorTotalActual + (Cant * Precio)) / NuevoStock
-        val valorIngreso = cantidad * precio
-        val nuevoValorTotal = valorTotalActual + valorIngreso
-        
-        val nuevoPPP = if (nuevoStock > 0) {
-           (nuevoValorTotal / nuevoStock)
-             .setScale(4, BigDecimal.RoundingMode.HALF_UP)
-        } else BigDecimal(0)
-
-        // 4. Actualizar Ítem
-        ctx.run(query[ItemCatalogo].filter(_.id == lift(itemId)).update(
-          _.stockActual -> lift(Option(nuevoStock)),
-          _.valorTotalStock -> lift(Option(nuevoValorTotal)),
-          _.precioPromedioPonderado -> lift(Option(nuevoPPP))
-        ))
-
-        // 5. Insertar Detalle (excluimos el ID para que la DB use AUTO_INCREMENT)
+        // 4. Insertar Detalle (excluimos el ID para que la DB use AUTO_INCREMENT)
         ctx.run(
           query[DetalleIngresoRecurso].insert(
             _.ingresoId -> lift(Option(ingresoId)),

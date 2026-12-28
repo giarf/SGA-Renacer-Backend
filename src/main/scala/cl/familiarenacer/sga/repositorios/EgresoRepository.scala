@@ -1,7 +1,8 @@
 package cl.familiarenacer.sga.repositorios
 
-import cl.familiarenacer.sga.modelos.{CuentaFinanciera, DetalleEgresoRecurso, DetalleIngresoRecurso, EgresoDeCompra, EgresoDetalle, EgresoPecuniario, EgresoRecurso, IngresoRecurso, ItemCatalogo}
+import cl.familiarenacer.sga.modelos.{DetalleEgresoRecurso, EgresoDeCompra, EgresoDetalle, EgresoPecuniario, EgresoRecurso, ItemCatalogo}
 import io.getquill._
+import scala.util.Using
 
 /**
  * Repositorio para manejar la persistencia de Egresos.
@@ -9,6 +10,8 @@ import io.getquill._
  */
 class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   import ctx._
+  private val existencias = new Existencias(ctx)
+  import existencias.ajustarSaldoCuenta
 
   ensureSchema()
 
@@ -352,19 +355,6 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     }
   }
 
-  private def ajustarSaldoCuenta(cuentaId: Int, delta: BigDecimal): Unit = {
-    val cero = BigDecimal(0)
-    val filas = ctx.run(
-      query[CuentaFinanciera]
-        .filter(_.id == lift(cuentaId))
-        .update(c => c.saldoActual -> Option(c.saldoActual.getOrElse(lift(cero)) + lift(delta)))
-    )
-
-    if (filas == 0) {
-      throw new IllegalArgumentException(s"Cuenta financiera con ID $cuentaId no existe")
-    }
-  }
-
   private def existeIngresoPosterior(itemId: Int, fechaEgreso: Option[java.time.LocalDate], egresoId: Int): Boolean =
     ctx.run(quote {
       infix"""SELECT dir.id
@@ -393,14 +383,7 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     val cantidad = detalle.cantidad.getOrElse(BigDecimal(0))
     val precio = detalle.precioUnitarioPpp.getOrElse(BigDecimal(0))
 
-    val itemActual = ctx.run(
-      query[ItemCatalogo].filter(_.id == lift(itemId)).forUpdate
-    ).headOption.getOrElse(
-      throw new IllegalArgumentException(s"Item con ID $itemId no existe")
-    )
-
-    val stockActual = itemActual.stockActual.getOrElse(BigDecimal(0))
-    val valorTotalActual = itemActual.valorTotalStock.getOrElse(BigDecimal(0))
+    val (stockActual, valorTotalActual) = existencias.bloquear(itemId)
 
     if (cantidad > stockActual) {
       throw new IllegalArgumentException(
@@ -424,19 +407,7 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
       )
     }
 
-    val nuevoPPP =
-      if (nuevoStock > 0) (nuevoValorTotal / nuevoStock).setScale(4, BigDecimal.RoundingMode.HALF_UP)
-      else BigDecimal(0)
-
-    ctx.run(
-      query[ItemCatalogo]
-        .filter(_.id == lift(itemId))
-        .update(
-          _.stockActual -> lift(Option(nuevoStock)),
-          _.valorTotalStock -> lift(Option(nuevoValorTotal)),
-          _.precioPromedioPonderado -> lift(Option(nuevoPPP))
-        )
-    )
+    existencias.guardar(itemId, nuevoStock, nuevoValorTotal)
     detalle.copy(precioUnitarioPpp = Some(precioAplicado))
   }
 
@@ -447,30 +418,7 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     val cantidad = detalle.cantidad.getOrElse(BigDecimal(0))
     val precio = detalle.precioUnitarioPpp.getOrElse(BigDecimal(0))
 
-    val itemActual = ctx.run(
-      query[ItemCatalogo].filter(_.id == lift(itemId)).forUpdate
-    ).headOption.getOrElse(
-      throw new IllegalArgumentException(s"Item con ID $itemId no existe")
-    )
-
-    val stockActual = itemActual.stockActual.getOrElse(BigDecimal(0))
-    val valorTotalActual = itemActual.valorTotalStock.getOrElse(BigDecimal(0))
-
-    val nuevoStock = stockActual + cantidad
-    val nuevoValorTotal = valorTotalActual + (cantidad * precio)
-    val nuevoPPP =
-      if (nuevoStock > 0) (nuevoValorTotal / nuevoStock).setScale(4, BigDecimal.RoundingMode.HALF_UP)
-      else BigDecimal(0)
-
-    ctx.run(
-      query[ItemCatalogo]
-        .filter(_.id == lift(itemId))
-        .update(
-          _.stockActual -> lift(Option(nuevoStock)),
-          _.valorTotalStock -> lift(Option(nuevoValorTotal)),
-          _.precioPromedioPonderado -> lift(Option(nuevoPPP))
-        )
-    )
+    existencias.sumar(itemId, cantidad, precio)
   }
 
   private def calcularMontoTotal(
@@ -522,16 +470,11 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   }
 
   private def ensureSchema(): Unit = {
-    val conn = abrirConexion()
-    try {
-      val statement = conn.createStatement()
-      try {
-        statement.execute("ALTER TABLE egreso_recurso ADD COLUMN IF NOT EXISTS estado VARCHAR(50) DEFAULT 'Cerrado'")
-        // Consumo interno generado al entregar una solicitud.
-        statement.execute("ALTER TABLE egreso_recurso ADD COLUMN IF NOT EXISTS solicitud_id INTEGER REFERENCES solicitud_material(id)")
-        statement.execute("CREATE INDEX IF NOT EXISTS egreso_recurso_solicitud_idx ON egreso_recurso (solicitud_id)")
-      } finally statement.close()
-    } finally conn.close()
+    Using.resource(ctx.dataSource.getConnection)(Jdbc.script(_, """
+      ALTER TABLE egreso_recurso ADD COLUMN IF NOT EXISTS estado VARCHAR(50) DEFAULT 'Cerrado';
+      -- Consumo interno generado al entregar una solicitud.
+      ALTER TABLE egreso_recurso ADD COLUMN IF NOT EXISTS solicitud_id INTEGER REFERENCES solicitud_material(id);
+      CREATE INDEX IF NOT EXISTS egreso_recurso_solicitud_idx ON egreso_recurso (solicitud_id);"""))
   }
 
   /** Liga un egreso a la solicitud que lo originó (columna fuera del case class para no tocar su JSON). */
@@ -539,6 +482,4 @@ class EgresoRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
     ctx.run(quote {
       infix"""UPDATE egreso_recurso SET solicitud_id = ${lift(solicitudId)} WHERE id = ${lift(egresoId)}""".as[Update[EgresoRecurso]]
     })
-
-  private def abrirConexion(): java.sql.Connection = ctx.dataSource.getConnection
 }

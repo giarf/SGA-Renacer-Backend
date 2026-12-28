@@ -226,7 +226,7 @@ class AsistenciaIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
 
   test("rutas HTTP: validación, CORS, detalle sin caché, escritura y eliminación") {
     val repository = repo
-    val app = new cask.Main { val allRoutes = Seq(new AsistenciaRoutes(repository)) }
+    val app = new cl.familiarenacer.sga.api.ServidorSga { val allRoutes = Seq(new AsistenciaRoutes(repository)) }
     val server = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
     server.start()
     try {
@@ -275,7 +275,7 @@ class AsistenciaIntegrationSpec extends AnyFunSuite with BeforeAndAfterAll {
 object AsistenciaBrowserFixture {
   def main(args: Array[String]): Unit = {
     val fixture = new AsistenciaFixture(sys.env("ASISTENCIA_TEST_JDBC_URL"))
-    val app = new cask.Main {
+    val app = new cl.familiarenacer.sga.api.ServidorSga {
       override def port = 58089
       override def host = "127.0.0.1"
       val allRoutes = Seq(new AsistenciaRoutes(fixture.repo))

@@ -43,112 +43,74 @@ class CatalogoRoutes(
 
   // ===== ENDPOINTS =====
 
-  @cask.options("/api/catalogo")
-  def catalogoOptions() = corsOptions()
-
-  @cask.options("/api/catalogo/:id")
-  def catalogoByIdOptions(id: Int) = corsOptions()
-
   @cask.get("/api/catalogo")
-  def listarCatalogo() = {
-    try {
-      val items = inventarioRepo.listarTodosItems()
-      respond(Json.toJson(items.map(visible)))
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
-    }
+  def listarCatalogo() = manejar {
+    val items = inventarioRepo.listarTodosItems()
+    respond(Json.toJson(items.map(visible)))
   }
 
   @cask.post("/api/catalogo")
-  def registrarItemCatalogo(request: cask.Request) = {
-    try {
-      val body = Json.parse(request.text()).as[CrearItemRequest]
-      if (body.nombre.trim.isEmpty) {
-        respond(Json.obj("error" -> "El nombre del ítem es obligatorio"), 400)
-      } else {
-        val codigo = body.codigoBarras.map(_.trim).filter(_.nonEmpty).map(inventarioRepo.validarCodigo)
-        val origen = body.origenDatos.map(_.trim.toLowerCase).filter(_.nonEmpty)
-        origen.filterNot(OrigenDatos.validos).foreach { o =>
-          throw new IllegalArgumentException(s"origenDatos inválido: $o (use ${OrigenDatos.validos.toSeq.sorted.mkString(", ")})")
-        }
-        val nuevoItem = ItemCatalogo(
-          id = 0,
-          nombre = Some(body.nombre.trim),
-          categoria = body.categoria.map(_.trim).filter(_.nonEmpty),
-          unidadMedidaEstandar = body.unidadMedidaEstandar.map(_.trim).filter(_.nonEmpty),
-          stockActual = None,
-          valorTotalStock = None,
-          precioPromedioPonderado = None,
-          precioReferencia = body.precioReferencia,
-          codigoBarras = codigo,
-          origenDatos = origen.orElse(Some(OrigenDatos.Manual))
-        )
-        val idGenerado = inventarioRepo.registrarItem(nuevoItem)
-        respond(Json.obj("id" -> idGenerado, "mensaje" -> "Ítem registrado exitosamente en el catálogo"), 201)
+  def registrarItemCatalogo(request: cask.Request) = manejarCon {
+    case e: Exception if errorCliente(e).isDefined => errorCliente(e).get
+  } {
+    val body = Json.parse(request.text()).as[CrearItemRequest]
+    if (body.nombre.trim.isEmpty) {
+      respond(Json.obj("error" -> "El nombre del ítem es obligatorio"), 400)
+    } else {
+      val codigo = body.codigoBarras.map(_.trim).filter(_.nonEmpty).map(inventarioRepo.validarCodigo)
+      val origen = body.origenDatos.map(_.trim.toLowerCase).filter(_.nonEmpty)
+      origen.filterNot(OrigenDatos.validos).foreach { o =>
+        throw new IllegalArgumentException(s"origenDatos inválido: $o (use ${OrigenDatos.validos.toSeq.sorted.mkString(", ")})")
       }
-    } catch {
-      case e: Exception if errorCliente(e).isDefined => errorCliente(e).get
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+      val nuevoItem = ItemCatalogo(
+        id = 0,
+        nombre = Some(body.nombre.trim),
+        categoria = body.categoria.map(_.trim).filter(_.nonEmpty),
+        unidadMedidaEstandar = body.unidadMedidaEstandar.map(_.trim).filter(_.nonEmpty),
+        stockActual = None,
+        valorTotalStock = None,
+        precioPromedioPonderado = None,
+        precioReferencia = body.precioReferencia,
+        codigoBarras = codigo,
+        origenDatos = origen.orElse(Some(OrigenDatos.Manual))
+      )
+      val idGenerado = inventarioRepo.registrarItem(nuevoItem)
+      respond(Json.obj("id" -> idGenerado, "mensaje" -> "Ítem registrado exitosamente en el catálogo"), 201)
     }
   }
 
   @cask.put("/api/catalogo/:id")
-  def actualizarItemCatalogo(id: Int, request: cask.Request) = {
-    try {
-      val json = Json.parse(request.text())
-      val body = json.as[ActualizarItemRequest]
-      // Ausente = se conserva; null o "" = se borra; texto = se valida y asigna.
-      val codigo: Option[Option[String]] = (json \ "codigoBarras").toOption.map {
-        case JsString(c) if c.trim.nonEmpty => Some(inventarioRepo.validarCodigo(c))
-        case JsString(_) | JsNull => None
-        case _ => throw new IllegalArgumentException("codigoBarras debe ser texto")
-      }
-      val filasActualizadas = inventarioRepo.actualizarItemBasico(
-        id, body.nombre, body.categoria, body.unidadMedidaEstandar, body.precioReferencia, codigo
-      )
-      if (filasActualizadas > 0) {
-        respond(Json.obj("mensaje" -> "Ítem actualizado exitosamente", "filasActualizadas" -> filasActualizadas))
-      } else {
-        respond(Json.obj("error" -> s"No se encontró el ítem con ID $id"), 404)
-      }
-    } catch {
-      case e: Exception if errorCliente(e).isDefined => errorCliente(e).get
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
+  def actualizarItemCatalogo(id: Int, request: cask.Request) = manejarCon {
+    case e: Exception if errorCliente(e).isDefined => errorCliente(e).get
+  } {
+    val json = Json.parse(request.text())
+    val body = json.as[ActualizarItemRequest]
+    // Ausente = se conserva; null o "" = se borra; texto = se valida y asigna.
+    val codigo: Option[Option[String]] = (json \ "codigoBarras").toOption.map {
+      case JsString(c) if c.trim.nonEmpty => Some(inventarioRepo.validarCodigo(c))
+      case JsString(_) | JsNull => None
+      case _ => throw new IllegalArgumentException("codigoBarras debe ser texto")
+    }
+    val filasActualizadas = inventarioRepo.actualizarItemBasico(
+      id, body.nombre, body.categoria, body.unidadMedidaEstandar, body.precioReferencia, codigo
+    )
+    if (filasActualizadas > 0) {
+      respond(Json.obj("mensaje" -> "Ítem actualizado exitosamente", "filasActualizadas" -> filasActualizadas))
+    } else {
+      respond(Json.obj("error" -> s"No se encontró el ítem con ID $id"), 404)
     }
   }
 
-  @cask.options("/api/catalogo/codigo/:codigo")
-  def codigoOptions(codigo: String) = corsOptions()
-
   /** Busca un código de barras en el catálogo local y, si no está, en Open Food Facts (sin guardar nada). */
   @cask.get("/api/catalogo/codigo/:codigo")
-  def buscarPorCodigo(codigo: String) = {
-    CodigoBarras.normalizar(codigo) match {
-      case None => respond(Json.obj("error" -> "Código de barras inválido"), 400)
-      case Some(c) =>
-        try {
-          inventarioRepo.buscarPorCodigo(c) match {
-            case Some(item) =>
-              respond(Json.obj("fuente" -> "catalogo", "item" -> Json.toJson(visible(item)), "sugerencia" -> JsNull))
-            case None =>
-              productoExterno.buscar(c) match {
-                case Some(sugerencia) =>
-                  respond(Json.obj("fuente" -> "openfoodfacts", "item" -> JsNull, "sugerencia" -> Json.toJson(sugerencia)))
-                case None =>
-                  respond(Json.obj("error" -> "Producto no encontrado", "codigoBarras" -> c), 404)
-              }
-          }
-        } catch {
-          case e: Exception =>
-            e.printStackTrace()
-            respond(Json.obj("error" -> e.getMessage), 500)
-        }
+  def buscarPorCodigo(codigo: String) = manejar {
+    val c = inventarioRepo.validarCodigo(codigo)
+    inventarioRepo.buscarPorCodigo(c) match {
+      case Some(item) => respond(Json.obj("fuente" -> "catalogo", "item" -> Json.toJson(visible(item)), "sugerencia" -> JsNull))
+      case None => productoExterno.buscar(c) match {
+        case Some(sugerencia) => respond(Json.obj("fuente" -> "openfoodfacts", "item" -> JsNull, "sugerencia" -> Json.toJson(sugerencia)))
+        case None => respond(Json.obj("error" -> "Producto no encontrado", "codigoBarras" -> c), 404)
+      }
     }
   }
 
@@ -165,47 +127,22 @@ class CatalogoRoutes(
     case _ => None
   }
 
-  @cask.options("/api/catalogo/buscar")
-  def buscarCatalogoOptions() = corsOptions()
-
-  @cask.options("/api/catalogo/utilitarios")
-  def utilitariosOptions() = corsOptions()
-
-  @cask.options("/api/catalogo/utilitarios/categorias")
-  def categoriasOptions() = corsOptions()
-
   @cask.get("/api/catalogo/buscar")
-  def buscarItems(q: String) = {
-    try {
-      val resultados = inventarioRepo.buscarItems(q)
-      respond(Json.toJson(resultados.map(visible)))
-    } catch {
-      case e: Exception =>
-        respond(Json.obj("error" -> e.getMessage), 500)
-    }
+  def buscarItems(q: String) = manejar {
+    val resultados = inventarioRepo.buscarItems(q)
+    respond(Json.toJson(resultados.map(visible)))
   }
 
   @cask.get("/api/catalogo/utilitarios")
-  def catalogoUtilitarios() = {
-    try {
-      val (cats, units) = inventarioRepo.listarCategoriasUnidades()
-      respond(Json.toJson(UtilitariosResponse(cats, units)))
-    } catch {
-      case e: Exception =>
-        respond(Json.obj("error" -> e.getMessage), 500)
-    }
+  def catalogoUtilitarios() = manejar {
+    val (cats, units) = inventarioRepo.listarCategoriasUnidades()
+    respond(Json.toJson(UtilitariosResponse(cats, units)))
   }
 
   @cask.get("/api/catalogo/utilitarios/categorias")
-  def obtenerCategorias() = {
-    try {
-      val categorias = inventarioRepo.obtenerCategoriasUnicas()
-      respond(Json.toJson(categorias))
-    } catch {
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
-    }
+  def obtenerCategorias() = manejar {
+    val categorias = inventarioRepo.obtenerCategoriasUnicas()
+    respond(Json.toJson(categorias))
   }
 
   initialize()

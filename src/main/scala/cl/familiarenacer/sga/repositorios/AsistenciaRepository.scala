@@ -1,42 +1,12 @@
 package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.modelos._
-import java.sql.{Connection, PreparedStatement, ResultSet}
+import cl.familiarenacer.sga.repositorios.Jdbc.{execute, query}
+import java.sql.{Connection, ResultSet}
 import play.api.libs.json._
-import scala.collection.mutable.ListBuffer
-import scala.util.Using
 
-class AsistenciaRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
-  private def connection[A](f: Connection => A): A = Using.resource(openConnection())(f)
-
-  private def transaction[A](f: Connection => A): A = connection { conn =>
-    conn.setAutoCommit(false)
-    try { val result = f(conn); conn.commit(); result }
-    catch { case e: Exception => conn.rollback(); throw e }
-  }
-
-  private def query[A](conn: Connection, sql: String, args: Any*)(read: ResultSet => A): List[A] =
-    Using.resource(conn.prepareStatement(sql)) { ps =>
-      bind(ps, args)
-      Using.resource(ps.executeQuery()) { rs =>
-        val result = ListBuffer.empty[A]
-        while (rs.next()) result += read(rs)
-        result.toList
-      }
-    }
-
-  private def bind(ps: PreparedStatement, args: Seq[Any]): Unit =
-    args.zipWithIndex.foreach { case (arg, index) => ps.setObject(index + 1, arg) }
-
-  private def execute(conn: Connection, sql: String, args: Any*): Int =
-    Using.resource(conn.prepareStatement(sql)) { ps => bind(ps, args); ps.executeUpdate() }
-
-  def asegurarEsquema(): Unit = transaction { conn =>
-    val stream = Option(getClass.getResourceAsStream("/asistencia.sql")).getOrElse(throw new IllegalStateException("Falta asistencia.sql"))
-    val sql = Using.resource(scala.io.Source.fromInputStream(stream))(_.mkString)
-    Using.resource(conn.createStatement())(_.execute(sql))
-    ()
-  }
+class AsistenciaRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) extends RepositorioJdbc(openConnection) {
+  def asegurarEsquema(): Unit = transaction(c => Jdbc.script(c, Jdbc.recurso("asistencia.sql")))
 
   private val eventoSelect = """SELECT e.id, e.nombre, e.fecha, e.descripcion,
     (SELECT COUNT(*) FROM asistencia_persona a WHERE a.evento_id = e.id) AS total

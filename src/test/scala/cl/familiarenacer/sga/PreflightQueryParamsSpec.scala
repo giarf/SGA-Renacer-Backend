@@ -9,13 +9,13 @@ import org.scalatest.funsuite.AnyFunSuite
 
 /**
  * Regresión: el frontend envía "Authorization: Bearer", así que el navegador hace preflight
- * OPTIONS con la misma query string del GET. Los handlers @cask.options no tienen parámetros
- * y cask respondía 400 "Unknown argument: \"q\"", bloqueando todos los buscadores con ?q=.
+ * OPTIONS con la misma query string del GET. Con una ruta OPTIONS propia, sin esos parámetros,
+ * cask respondía 400 "Unknown argument: \"q\"", bloqueando todos los buscadores con ?q=.
  * Se monta el mismo decorador global que SgaApiApp para probar el camino real.
  */
 class PreflightQueryParamsSpec extends AnyFunSuite with BeforeAndAfterAll {
   private val origin = "https://sga.familiarenacer.cl"
-  private val app = new cask.Main {
+  private val app = new cl.familiarenacer.sga.api.ServidorSga {
     override def mainDecorators = Seq(new FiltroAutenticacion())
     val allRoutes = Seq(new EntidadesRoutes(null), new CatalogoRoutes(null), new PersonasRoutes(null, null),
       new TareasRoutes(null, () => Nil, _ => None))

@@ -29,30 +29,7 @@ class SolicitudesRoutes(solicitudRepo: SolicitudRepository)(implicit cc: castor.
   private def solicitudJson(d: SolicitudDetalle): JsObject =
     Json.toJsObject(d.solicitud) ++ Json.obj("items" -> d.items, "egresoIds" -> d.egresoIds)
 
-  private def manejar(accion: => cask.Response[String]): cask.Response[String] =
-    try accion
-    catch {
-      case e: NoSuchElementException => respond(Json.obj("error" -> e.getMessage), 404)
-      case e: IllegalArgumentException => respond(Json.obj("error" -> e.getMessage), 400)
-      case e: JsResultException => respond(Json.obj("error" -> s"Datos inválidos: ${e.getMessage}"), 400)
-      case e: Exception =>
-        e.printStackTrace()
-        respond(Json.obj("error" -> e.getMessage), 500)
-    }
-
   // ===== ENDPOINTS =====
-
-  @cask.options("/api/solicitudes")
-  def solicitudesOptions() = corsOptions()
-
-  @cask.options("/api/solicitudes/:id")
-  def solicitudByIdOptions(id: Int) = corsOptions()
-
-  @cask.options("/api/solicitudes/:id/entregar")
-  def entregarOptions(id: Int) = corsOptions()
-
-  @cask.options("/api/solicitudes/:id/cancelar")
-  def cancelarOptions(id: Int) = corsOptions()
 
   @cask.get("/api/solicitudes")
   def listarSolicitudes() = manejar {

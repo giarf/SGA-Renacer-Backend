@@ -9,7 +9,7 @@ import org.scalatest.funsuite.AnyFunSuite
 class CorsRoutesSpec extends AnyFunSuite with BeforeAndAfterAll {
   private val origin = "https://sga.familiarenacer.cl"
   // Preflight must succeed without touching repositories or requiring any database.
-  private val app = new cask.Main {
+  private val app = new cl.familiarenacer.sga.api.ServidorSga {
     val allRoutes = Seq(
       new PersonasRoutes(null, null), new EntidadesRoutes(null), new InstitucionesRoutes(null, null),
       new RolesRoutes(null), new FamiliasRoutes(null), new EtiquetasRoutes(null),

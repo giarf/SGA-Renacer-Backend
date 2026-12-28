@@ -72,75 +72,35 @@ class EtiquetaRepository(val ctx: PostgresJdbcContext[SnakeCase.type]) {
   }
 
   def etiquetasPorEntidad(entidadId: Int): List[Etiqueta] = withConnection { conn =>
-    val ps = conn.prepareStatement(
-      """
+    Jdbc.query(conn, """
       SELECT e.id, e.nombre, e.slug, e.descripcion, e.color, e.activa
       FROM etiqueta e
       JOIN entidad_etiqueta ee ON ee.etiqueta_id = e.id
       WHERE ee.entidad_id = ? AND e.activa = TRUE
-      ORDER BY e.nombre
-      """
-    )
-    try {
-      ps.setInt(1, entidadId)
-      val rs = ps.executeQuery()
-      val buffer = scala.collection.mutable.ListBuffer.empty[Etiqueta]
-      while (rs.next()) buffer += leerEtiqueta(rs)
-      buffer.toList
-    } finally ps.close()
+      ORDER BY e.nombre""", entidadId)(leerEtiqueta)
   }
 
-  // --- NUEVA FUNCION OPTIMIZADA PARA N+1 ---
+  /** Todas de una vez, para no consultar por cada entidad de un listado. */
   def todasLasEtiquetasAgrupadas(): Map[Int, List[Etiqueta]] = withConnection { conn =>
-    val ps = conn.prepareStatement(
-      """
+    Jdbc.query(conn, """
       SELECT ee.entidad_id, e.id, e.nombre, e.slug, e.descripcion, e.color, e.activa
       FROM etiqueta e
       JOIN entidad_etiqueta ee ON ee.etiqueta_id = e.id
       WHERE e.activa = TRUE
-      ORDER BY e.nombre
-      """
-    )
-    try {
-      val rs = ps.executeQuery()
-      val map = scala.collection.mutable.Map.empty[Int, scala.collection.mutable.ListBuffer[Etiqueta]]
-      while (rs.next())
-        map.getOrElseUpdate(rs.getInt("entidad_id"), scala.collection.mutable.ListBuffer.empty) += leerEtiqueta(rs)
-      map.view.mapValues(_.toList).toMap
-    } finally ps.close()
+      ORDER BY e.nombre""")(rs => rs.getInt("entidad_id") -> leerEtiqueta(rs)).groupMap(_._1)(_._2)
   }
 
   def asignarEtiqueta(entidadId: Int, etiquetaId: Int): Long = asignarEtiquetaMasiva(etiquetaId, List(entidadId))
 
   def asignarEtiquetaMasiva(etiquetaId: Int, entidadIds: List[Int]): Long = withConnection { conn =>
-    if (entidadIds.isEmpty) 0L
-    else {
-      val ps = conn.prepareStatement("INSERT INTO entidad_etiqueta (entidad_id, etiqueta_id) VALUES (?, ?) ON CONFLICT DO NOTHING")
-      try {
-        entidadIds.distinct.foreach { entidadId =>
-          ps.setInt(1, entidadId)
-          ps.setInt(2, etiquetaId)
-          ps.addBatch()
-        }
-        ps.executeBatch().map(_.toLong).sum
-      } finally ps.close()
-    }
+    Jdbc.execute(conn, "INSERT INTO entidad_etiqueta (entidad_id, etiqueta_id) SELECT unnest(?::integer[]), ? ON CONFLICT DO NOTHING",
+      conn.createArrayOf("integer", entidadIds.distinct.map(Int.box).toArray), etiquetaId).toLong
   }
 
   def quitarEtiqueta(entidadId: Int, etiquetaId: Int): Long = quitarEtiquetaMasiva(etiquetaId, List(entidadId))
 
   def quitarEtiquetaMasiva(etiquetaId: Int, entidadIds: List[Int]): Long = withConnection { conn =>
-    if (entidadIds.isEmpty) 0L
-    else {
-      val ps = conn.prepareStatement("DELETE FROM entidad_etiqueta WHERE entidad_id = ? AND etiqueta_id = ?")
-      try {
-        entidadIds.distinct.foreach { entidadId =>
-          ps.setInt(1, entidadId)
-          ps.setInt(2, etiquetaId)
-          ps.addBatch()
-        }
-        ps.executeBatch().map(_.toLong).sum
-      } finally ps.close()
-    }
+    Jdbc.execute(conn, "DELETE FROM entidad_etiqueta WHERE entidad_id = ANY(?) AND etiqueta_id = ?",
+      conn.createArrayOf("integer", entidadIds.map(Int.box).toArray), etiquetaId).toLong
   }
 }

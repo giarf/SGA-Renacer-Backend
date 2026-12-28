@@ -2,30 +2,17 @@ package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.auth.UsuarioSesion
 import cl.familiarenacer.sga.modelos._
+import cl.familiarenacer.sga.repositorios.Jdbc.query
 import java.sql.{Connection, ResultSet}
 import java.time.{LocalDate, OffsetDateTime}
 import play.api.libs.json.Json
 import scala.util.Using
 
-class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
+class TareaRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) extends RepositorioJdbc(openConnection) {
   import TareaRepository._
   import TareasJson.vinculoFormat
 
-  private def connection[A](f: Connection => A): A = Using.resource(openConnection())(f)
-  private def transaction[A](f: Connection => A): A = connection { c =>
-    c.setAutoCommit(false)
-    try {
-      val result = f(c)
-      c.commit()
-      result
-    } catch { case e: Exception => c.rollback(); throw e }
-  }
-
-  def asegurarEsquema(): Unit = transaction { c =>
-    val sql = Using.resource(scala.io.Source.fromResource("tareas.sql"))(_.mkString)
-    Using.resource(c.createStatement())(_.execute(sql))
-    ()
-  }
+  def asegurarEsquema(): Unit = transaction(c => Jdbc.script(c, Jdbc.recurso("tareas.sql")))
 
   private def tarea(rs: ResultSet): Tarea = Tarea(
     rs.getInt("id"), rs.getString("descripcion"), Option(rs.getString("responsable_sub")), Option(rs.getString("responsable_nombre")),
@@ -368,15 +355,5 @@ object TareaRepository {
       args.zipWithIndex.foreach { case (arg, i) => ps.setObject(i + 1, arg) }
       ps.executeUpdate()
       ()
-    }
-
-  private[repositorios] def query[A](c: Connection, sql: String, args: Any*)(read: ResultSet => A): List[A] =
-    Using.resource(c.prepareStatement(sql)) { ps =>
-      args.zipWithIndex.foreach { case (arg, i) => ps.setObject(i + 1, arg) }
-      Using.resource(ps.executeQuery()) { rs =>
-        val rows = List.newBuilder[A]
-        while (rs.next()) rows += read(rs)
-        rows.result()
-      }
     }
 }

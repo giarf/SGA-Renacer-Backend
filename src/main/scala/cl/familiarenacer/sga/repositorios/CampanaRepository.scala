@@ -2,37 +2,13 @@ package cl.familiarenacer.sga.repositorios
 
 import cl.familiarenacer.sga.modelos._
 import cl.familiarenacer.sga.modelos.CampanasJson.opcionFormat
-import java.sql.{Connection, PreparedStatement, ResultSet}
+import cl.familiarenacer.sga.repositorios.Jdbc.{execute, query}
+import java.sql.{Connection, ResultSet}
 import play.api.libs.json._
-import scala.collection.mutable.ListBuffer
-import scala.util.Using
 
-class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) {
-  private def connection[A](f: Connection => A): A = Using.resource(openConnection())(f)
-  private def transaction[A](f: Connection => A): A = connection { c =>
-    c.setAutoCommit(false)
-    try { val result = f(c); c.commit(); result }
-    catch { case e: Exception => c.rollback(); throw e }
-  }
-  private def bind(ps: PreparedStatement, args: Seq[Any]): Unit =
-    args.zipWithIndex.foreach { case (arg, i) => ps.setObject(i + 1, arg) }
-  private def query[A](c: Connection, sql: String, args: Any*)(read: ResultSet => A): List[A] =
-    Using.resource(c.prepareStatement(sql)) { ps =>
-      bind(ps, args)
-      Using.resource(ps.executeQuery()) { rs =>
-        val result = ListBuffer.empty[A]
-        while (rs.next()) result += read(rs)
-        result.toList
-      }
-    }
-  private def execute(c: Connection, sql: String, args: Any*): Int =
-    Using.resource(c.prepareStatement(sql)) { ps => bind(ps, args); ps.executeUpdate() }
+class CampanaRepository(openConnection: () => Connection = () => DB.ctx.dataSource.getConnection) extends RepositorioJdbc(openConnection) {
+  def asegurarEsquema(): Unit = transaction(c => Jdbc.script(c, Jdbc.recurso("campanas.sql")))
 
-  def asegurarEsquema(): Unit = transaction { c =>
-    val stream = Option(getClass.getResourceAsStream("/campanas.sql")).getOrElse(throw new IllegalStateException("Falta campanas.sql"))
-    val sql = Using.resource(scala.io.Source.fromInputStream(stream))(_.mkString)
-    Using.resource(c.createStatement())(_.execute(sql)); ()
-  }
   private val select = """SELECT c.*,
     (SELECT COUNT(*) FROM campana_participante p WHERE p.campana_id = c.id) AS total,
     (SELECT COUNT(*) FROM campana_participante p WHERE p.campana_id = c.id AND p.padrino_id IS NULL) AS sin_padrino

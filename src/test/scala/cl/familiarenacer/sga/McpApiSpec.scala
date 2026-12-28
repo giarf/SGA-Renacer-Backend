@@ -54,7 +54,7 @@ class RutasApiFalsas(implicit cc: castor.Context, log: cask.Logger) extends cask
 
 class McpApiSpec extends AnyFunSuite with BeforeAndAfterAll {
   private val rutas = new RutasApiFalsas()(castor.Context.Simple.global, cask.util.Logger.Console.globalLogger)
-  private val app = new cask.Main { val allRoutes = Seq(rutas) }
+  private val app = new cl.familiarenacer.sga.api.ServidorSga { val allRoutes = Seq(rutas) }
   private val server = io.undertow.Undertow.builder().addHttpListener(0, "127.0.0.1").setHandler(app.defaultHandler).build()
   private var servidor: ServidorMcp = _
 
